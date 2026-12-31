@@ -7,30 +7,18 @@
       "$ref": "uuid.schema.json"
     },
     "name": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 120
+      "type": "string",
+      "maxLength": 255
     },
     "slug": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 64
+      "type": "string",
+      "maxLength": 255
     }
   },
   "required": [
-    "id"
+    "id",
+    "name",
+    "slug"
   ],
   "additionalProperties": false
 }

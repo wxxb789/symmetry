@@ -5,8 +5,8 @@ defmodule SymmetryControlWeb.Plugs.ProtocolVersion do
   A request that carries `X-Symmetry-Protocol-Version` is accepted only for the
   exact compiled protocol version: there is no multi-version projection, so a
   mismatch fails closed with the catalogued `protocol_version_mismatch` envelope.
-  Requests without the header keep working for same-origin browser traffic, which
-  the SPA pins from the generated contract.
+  A request without the header is rejected for every operation the manifest marks
+  `protocol_version_required`; health, webhook and portal shell operations accept it.
   """
 
   @behaviour Plug

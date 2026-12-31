@@ -13,24 +13,6 @@ type truncationMetadata struct {
 	Payload        json.RawMessage `json:"payload,omitempty"`
 }
 
-// BuildTurns converts provider drafts into immutable turns, enforcing the
-// pre-emission scrubber, ad-hoc scope policy, per-field caps, and the
-// incarnation-bound turn sequence. It returns the cursor state that becomes
-// durable only after every emitted batch is acknowledged. Timestamps never
-// fall back to the wall clock: replaying an unchanged source must reproduce
-// byte-identical batches. Deterministically unscubbable drafts are skipped and
-// the watermark still advances; the engine entry point surfaces the
-// corresponding quarantine receipts.
-func BuildTurns(
-	ref SourceRef,
-	cursor SourceCursor,
-	delta ParseDelta,
-	scrubber Scrubber,
-) ([]CollectedTurn, IncarnationState, error) {
-	turns, _, state, _, err := buildTurnsWithWatermarks(ref, cursor, delta, scrubber)
-	return turns, state, err
-}
-
 type turnSourceMark struct {
 	offsetEnd       int64
 	originOffsetEnd int64

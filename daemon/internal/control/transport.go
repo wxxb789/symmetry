@@ -186,7 +186,7 @@ func (c *Client) send(ctx context.Context, request wireRequest) (*wireResponse, 
 		wireErr := parseWireError(payload)
 		return nil, &ProtocolError{
 			Status:      response.StatusCode,
-			Code:        wireErr.Code,
+			Code:        wireErr.Error,
 			Retry:       wireErr.Retry,
 			Detail:      wireErr.Detail,
 			BodyReadErr: nil,
@@ -222,7 +222,6 @@ func (c *Client) validateRequest(schemaName string, body []byte) error {
 }
 
 type wireErrorBody struct {
-	Code   string               `json:"code"`
 	Error  string               `json:"error"`
 	Retry  gen.RetryDisposition `json:"retry"`
 	Detail string               `json:"detail"`
@@ -235,9 +234,6 @@ func parseWireError(body []byte) wireErrorBody {
 	var payload wireErrorBody
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return wireErrorBody{}
-	}
-	if payload.Code == "" {
-		payload.Code = payload.Error
 	}
 	if !validRetry(payload.Retry) {
 		payload.Retry = ""
@@ -260,12 +256,6 @@ func credentialClassFor(method, path string) CredentialClass {
 	default:
 		return CredentialPrivileged
 	}
-}
-
-// ValidateContract validates one raw JSON document against a compiled schema
-// without sending it, so a caller can pre-validate a decoded transport payload.
-func (c *Client) ValidateContract(schemaName string, raw []byte) error {
-	return c.validateRequest(schemaName, raw)
 }
 
 // ArchiveIngest posts one compressed archive batch and returns the bounded raw ACK.

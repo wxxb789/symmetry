@@ -506,21 +506,6 @@ func submitMergeProposals(
 	return submitted, failures
 }
 
-// proposalPreviewSHA256 binds the exact preview a reviewer consented to: the
-// sealed artifact identity, the base bytes the patch applies to, and both the
-// human-readable diff and the machine patch. Control recomputes the same
-// length-prefixed digest before honouring a consent.
-func proposalPreviewSHA256(proposal harnesssync.MergeProposal) string {
-	return previewSHA256([]string{
-		proposal.ArtifactID,
-		proposal.TargetPath,
-		proposal.ContentSHA256,
-		proposal.BaseContentSHA256,
-		proposal.UnifiedDiff,
-		string(proposal.ManagedPatch),
-	})
-}
-
 // previewSHA256 is the shared preview encoding: every field is length-prefixed
 // with a big-endian uint64 so distinct tuples can never concatenate equally.
 func previewSHA256(fields []string) string {

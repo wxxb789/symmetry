@@ -1,142 +1,57 @@
-package opencode
+package opencode_test
 
 import (
-	"context"
-	"database/sql"
-	"errors"
-	"os"
-	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/opencode"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit/adaptertest"
 )
 
-func TestR2_P1_1_OpenCodeSQLiteSingleReadOnlyTransactionSnapshot(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	worktree := filepath.Join(root, "enrolled-repo")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
+func TestJSONLRowsDecodeAndReviseIndividually(t *testing.T) {
+	t.Parallel()
+	const (
+		shell   = `{"id":"m1","type":"shell","data":{"command":"ls","output":"a.go","exit":0,"callID":"sh1"}}`
+		generic = `{"id":"g1","role":"user","content":"prompt"}`
+		reply   = `{"id":"m2","type":"assistant","data":{"content":[{"type":"text","text":"one"},{"type":"tool","id":"c1","name":"read","state":{"status":"completed","input":{"path":"a.go"},"output":"body"}}]}}`
+	)
+	reader := adaptertest.Open(t, opencode.Collector(), "oc1", shell, generic, reply)
+	first := reader.Poll()
+	turns := first.Turns
+	if len(turns) != 6 {
+		t.Fatalf("turns = %+v", turns)
 	}
-	dbPath := filepath.Join(root, "opencode-wal.db")
-	rwDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
+	entry := func(id string) collector.TurnDraft { return adaptertest.Entry(t, turns, id) }
+	// The command stays in the payload, where it is scrubbed as structure.
+	if call := entry("sh1"); call.ToolName != "bash" || call.ToolClass != collector.ToolClassShell ||
+		call.Content != "" || !strings.Contains(string(call.StructuredPayload), `"command":"ls"`) {
+		t.Errorf("shell call = %+v", call)
 	}
-	defer rwDB.Close()
-
-	if _, err := rwDB.ExecContext(ctx, `
-PRAGMA journal_mode = WAL;
-CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);
-CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, time_updated INTEGER, data TEXT NOT NULL);
-`); err != nil {
-		t.Fatal(err)
+	if result := entry("sh1:result"); result.Content != "a.go" || !strings.Contains(string(result.StructuredPayload), `"exit_code":0`) {
+		t.Errorf("shell result = %+v", result)
 	}
-	t0 := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
-	if _, err := rwDB.ExecContext(ctx,
-		`INSERT INTO session (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)`,
-		"oc-wal-1", worktree, "Enrolled", t0, t0,
-	); err != nil {
-		t.Fatal(err)
+	if got := entry("g1"); got.Role != collector.RoleUser || got.Content != "prompt" {
+		t.Errorf("generic row = %+v", got)
 	}
-	if _, err := rwDB.ExecContext(ctx,
-		`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
-		"m-before", "oc-wal-1", t0, t0, `{"role":"user","text":"authorized-before-rebind"}`,
-	); err != nil {
-		t.Fatal(err)
+	if call := entry("c1"); call.ToolClass != collector.ToolClassFile || !slices.Equal(call.FilesTouched, []string{"a.go"}) {
+		t.Errorf("tool call = %+v", call)
+	}
+	if result := entry("c1:result"); result.ParentEntryID != "c1" || result.Content != "body" {
+		t.Errorf("tool result = %+v", result)
 	}
 
-	refs, err := Collector().Discover(ctx, []string{root})
-	if err != nil || len(refs) != 1 {
-		t.Fatalf("Discover = (%+v, %v)", refs, err)
+	// An appended row is new work only; an edited row re-emits only itself.
+	reader.Append(`{"id":"m3","type":"user","data":{"text":"next"}}`)
+	appended := reader.Poll()
+	if got := adaptertest.Contents(appended.Turns); appended.Rewritten || !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("append = %q", got)
 	}
-	ref := refs[0]
-
-	// Inside the hook right after the session CWD check succeeds (while the
-	// read-only tx is still open), commit a concurrent session rebind to an
-	// unenrolled directory PLUS a secret message via rwDB.
-	delta, err := parseSQLiteWithHook(ctx, ref, collector.SourceCursor{SourceID: ref.SourceID}, func(ctx context.Context) error {
-		if _, werr := rwDB.ExecContext(ctx, `UPDATE session SET directory = '/personal/unenrolled' WHERE id = 'oc-wal-1'`); werr != nil {
-			return werr
-		}
-		_, werr := rwDB.ExecContext(ctx,
-			`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)`,
-			"m-secret", "oc-wal-1", t0+1000, t0+1000, `{"role":"user","text":"secret-after-rebind"}`,
-		)
-		return werr
-	})
-	if err != nil {
-		t.Fatalf("parseSQLiteWithHook failed: %v", err)
-	}
-	// Because the read-only tx pinned the snapshot BEFORE the concurrent commit,
-	// ONLY m-before is visible — m-secret from the rebound session MUST NOT leak!
-	if len(delta.Turns) != 1 || delta.Turns[0].Content != "authorized-before-rebind" {
-		t.Fatalf("snapshot isolation violated; turns = %+v", delta.Turns)
-	}
-
-	// And the very next parse sees the committed session rebind and aborts with
-	// ErrSourceIdentityMismatch!
-	if _, err := Collector().ParseIncremental(ctx, ref, collector.SourceCursor{SourceID: ref.SourceID}, nil); !errors.Is(err, collector.ErrSourceIdentityMismatch) {
-		t.Fatalf("expected ErrSourceIdentityMismatch after committed session rebind, got %v", err)
-	}
-}
-
-func TestR3OpenCodeSQLitePinnedDriverHandleIdentity(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	dbA := filepath.Join(root, "a.db")
-	dbB := filepath.Join(root, "b.db")
-
-	for _, p := range []string{dbA, dbB} {
-		db, err := sql.Open("sqlite", p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(ctx, `CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);`); err != nil {
-			db.Close()
-			t.Fatal(err)
-		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	pinA, infoA, err := collector.OpenRegularFile(dbA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pinA.Close()
-	idA := collector.FileID(pinA, infoA)
-	if idA == "" {
-		t.Fatal("expected non-empty OS file ID for dbA")
-	}
-
-	pinB, infoB, err := collector.OpenRegularFile(dbB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pinB.Close()
-	idB := collector.FileID(pinB, infoB)
-	if idB == "" || idA == idB {
-		t.Fatalf("expected distinct file IDs for dbA and dbB: %q vs %q", idA, idB)
-	}
-
-	snap, err := openSQLiteSnapshot(ctx, dbA)
-	if err != nil {
-		t.Fatalf("openSQLiteSnapshot(dbA) failed: %v", err)
-	}
-	defer snap.Close()
-
-	// Driver's own live main-DB handle MUST match dbA and MUST NOT match dbB!
-	driverID, sameA, err := sqliteMainSameFile(ctx, snap.conn, pinA, infoA, idA)
-	if err != nil || !sameA || driverID != idA {
-		t.Fatalf("sqliteMainSameFile(dbA) = (%q, %v, %v), want (%q, true, nil)", driverID, sameA, err, idA)
-	}
-	if _, sameB, err := sqliteMainSameFile(ctx, snap.conn, pinB, infoB, idB); err != nil || sameB {
-		t.Fatalf("sqliteMainSameFile(dbB against dbA conn) = (same=%v, err=%v), want (false, nil)", sameB, err)
-	}
-	if snap.fileID != idA {
-		t.Fatalf("snap.fileID = %q, want %q", snap.fileID, idA)
+	adaptertest.Write(t, reader.Ref.Path, shell, `{"id":"g1","updated_at":2,"role":"user","content":"edited"}`, reply,
+		`{"id":"m3","type":"user","data":{"text":"next"}}`)
+	revised := reader.Poll()
+	if got := adaptertest.Contents(revised.Turns); revised.Rewritten || !slices.Equal(got, []string{"edited"}) {
+		t.Fatalf("revision = %q", got)
 	}
 }

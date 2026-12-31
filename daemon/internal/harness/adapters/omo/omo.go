@@ -17,7 +17,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Omo,
 		Binary:      "omo",
-		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

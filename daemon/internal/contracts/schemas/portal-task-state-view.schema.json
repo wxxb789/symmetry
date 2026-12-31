@@ -7,9 +7,32 @@
       "$ref": "uuid.schema.json"
     },
     "state": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "type": "string",
+          "const": "in_progress"
+        },
+        {
+          "type": "string",
+          "const": "in_review"
+        },
+        {
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "type": "string",
+          "const": "archived"
+        }
+      ]
     },
     "lock_version": {
       "type": "integer",

@@ -8,7 +8,9 @@
     },
     "items": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalInboxItem"
+      },
       "maxItems": 500
     },
     "counts": {
@@ -20,5 +22,84 @@
     "items",
     "counts"
   ],
+  "$defs": {
+    "PortalInboxItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "href": {
+          "type": "string"
+        },
+        "workroom_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "approval_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "can_act": {
+          "type": "boolean"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "attention"
+            },
+            {
+              "type": "string",
+              "const": "info"
+            }
+          ]
+        },
+        "occurred_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "detail",
+        "href",
+        "workroom_id",
+        "severity",
+        "occurred_at"
+      ],
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

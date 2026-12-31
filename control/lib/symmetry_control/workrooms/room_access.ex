@@ -5,7 +5,8 @@ defmodule SymmetryControl.Workrooms.RoomAccess do
   A room is project-scoped collaboration: a user session acts through project team
   membership, a run token acts only for its own run, and an instance token acts only when
   it hosts the task or owns a run in the room. Recall MCP tokens are scoped to read-only
-  recall and are never Workroom credentials.
+  recall and are never Workroom credentials. Task mutations additionally require project
+  membership and, where gated, the driver seat.
   """
 
   import Ecto.Query
@@ -35,6 +36,21 @@ defmodule SymmetryControl.Workrooms.RoomAccess do
   end
 
   def room_credential_authorized?(_room, _credential), do: false
+
+  @spec authorize_task_member!(map(), Credential.t()) :: :ok
+  def authorize_task_member!(task, %Credential{user_id: user_id}) when is_binary(user_id) do
+    if project_member?(task.project_id, user_id), do: :ok, else: Repo.rollback(:unauthorized)
+  end
+
+  def authorize_task_member!(_task, _credential), do: Repo.rollback(:unauthorized)
+
+  @doc "Requires the credential's user to hold the task driver seat (no seat means unrestricted)."
+  @spec authorize_driver!(map() | nil, Credential.t()) :: :ok
+  def authorize_driver!(nil, _credential), do: :ok
+
+  def authorize_driver!(%{driver_user_id: driver_user_id}, %Credential{user_id: user_id}) do
+    if driver_user_id == user_id, do: :ok, else: Repo.rollback(:driver_required)
+  end
 
   @spec room_member?(map(), String.t()) :: boolean()
   def room_member?(%{project_id: project_id}, user_id) when is_binary(user_id) do

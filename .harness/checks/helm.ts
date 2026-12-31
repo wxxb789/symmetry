@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { MissingToolError } from "../lib/process.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
 import type { Check, HarnessContext, ProcessResult, RunOptions } from "../lib/types.ts";
 
@@ -834,21 +833,11 @@ const checks: Check[] = [
     id: "release.helm",
     title: "Helm chart lints, renders cloud fixtures and rejects invalid values",
     group: "release",
-    optional: true,
+    optional: "local",
     async run(context: HarnessContext) {
-      try {
-        const { failures, summary } = await auditHelm(context.root, context);
-        if (failures.length > 0) throw new Error(failures.join("\n"));
-        return { status: "PASS", detail: summary };
-      } catch (error) {
-        if (error instanceof MissingToolError) {
-          if (context.env.CI === "true" || context.env.CI === "1") {
-            return { status: "FAIL", detail: "helm is required under CI=true" };
-          }
-          return { status: "SKIP", detail: "helm not installed" };
-        }
-        throw error;
-      }
+      const { failures, summary } = await auditHelm(context.root, context);
+      if (failures.length > 0) throw new Error(failures.join("\n"));
+      return { status: "PASS", detail: summary };
     },
   },
 ];

@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspectSavedImageTarFile } from "./lib/image-scan.ts";
+import { assertOk, runProcess } from "./lib/process.ts";
 
 const args = process.argv.slice(2);
 if (args[0] === "--images") {
@@ -17,7 +17,7 @@ if (args[0] === "--images") {
     for (let index = 0; index < images.length; index += 1) {
       const image = images[index] ?? "";
       const tarPath = path.join(scratch, `image-${index}.tar`);
-      execFileSync("docker", ["save", "-o", tarPath, image], { stdio: "inherit" });
+      assertOk(await runProcess("docker", ["save", "-o", tarPath, image], { timeoutMs: 300_000 }), `save ${image}`);
       const violations = inspectSavedImageTarFile(tarPath);
       rmSync(tarPath, { force: true });
       if (violations.length > 0) {

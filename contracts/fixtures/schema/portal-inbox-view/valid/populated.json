@@ -1,0 +1,27 @@
+{
+  "counts": {
+    "approvals": 1,
+    "attention": 0,
+    "conflicts": 0,
+    "relays": 0,
+    "threads": 0,
+    "total": 1
+  },
+  "items": [
+    {
+      "id": "approval-1",
+      "kind": "pending_approval",
+      "title": "Approve tool",
+      "detail": "shell",
+      "href": "/workrooms/1",
+      "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "approval_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "turn_id": "turn-1",
+      "can_act": true,
+      "severity": "attention",
+      "occurred_at": "2026-12-09T14:06:02Z"
+    }
+  ],
+  "user_id": "00000000-0000-7000-8000-000000000000"
+}

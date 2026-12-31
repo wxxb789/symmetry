@@ -23,7 +23,7 @@ choices stay separate: where the database lives (§1.1) and which reverse proxy 
 
 Solo and bundled modes are single-host convenience topologies, not high availability; §13
 lists the limits shared by every mode. The control plane serves the same `/healthz`,
-`/portal`, `/api/v2/*` and `410 protocol_retired` surface in all three modes.
+`/portal` and `/api/v2/*` surface in all three modes.
 
 ### 1.1 Database choice
 
@@ -163,7 +163,8 @@ docker compose -f compose.solo.yaml --env-file .env.solo stop -t 60
 docker run --rm -v symmetry-solo_symmetry_solo_data:/data:ro -v "$PWD":/backup \
   alpine tar -czf /backup/symmetry-solo-backup.tar.gz -C /data .
 
-# Upgrade: pull the new tag and start again; the volume persists and migrations run on boot.
+# New release: no upgrade path before 1.0 (§11). Delete the volume, then start the new tag.
+docker compose -f compose.solo.yaml --env-file .env.solo down --volumes
 SYMMETRY_SOLO_IMAGE=ghcr.io/wxxb789/symmetry-solo:0.3.0 \
   docker compose -f compose.solo.yaml --env-file .env.solo up -d
 ```
@@ -318,12 +319,10 @@ curl -fsS https://<PHX_HOST>/healthz
 curl -fsS -o /dev/null -w '%{http_code}\n' https://<PHX_HOST>/portal
 curl -fsSI https://<PHX_HOST>/portal \
   | grep -Ei '^(content-security-policy|x-frame-options|x-content-type-options|referrer-policy|strict-transport-security):'
-curl -s -o - -w '\n%{http_code}\n' -X POST https://<PHX_HOST>/api/v1/anything
 ```
 
-Expected: `/healthz` returns `{"status":"ok","version":"0.3.0"}`, `/portal` returns `200`
-with the built Solid shell and all five edge security headers, and `/api/v1/*` returns
-`410` with `{"error":"protocol_retired"}` before any body parsing.
+Expected: `/healthz` returns `{"status":"ok","version":"0.3.0"}` and `/portal` returns `200`
+with the built Solid shell and all five edge security headers.
 
 Open `https://<PHX_HOST>/portal`, complete the Entra PKCE sign-in, and enroll the first
 daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
@@ -552,19 +551,22 @@ symmetry.example.com {
 Set `SYMMETRY_PUBLIC_ORIGIN=https://<PHX_HOST>` and leave `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN`
 empty once the proxy terminates TLS.
 
-## 11. Upgrade
+## 11. Deploying a new release
 
-1. Back up the PostgreSQL database and record the current image tag.
-2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
+Until 1.0 there is no upgrade or data-migration path
+([ADR-0006](../adr/0006-pre-1-0-no-compatibility.md)): the schema is one baseline that only
+initializes an empty database.
+
+1. Back up the PostgreSQL database if its records must be kept; a new release cannot read it.
+2. Drop and re-create the database (or delete the bundled volume).
+3. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
    control-migrate` (with `-f compose.production.yaml --env-file .env.production`), or
    rebuild from source with `up -d --build`. Release tags are `v0.2.0` and later patch
    bumps (`v0.2.1`, ...); the image tag drops the leading `v`.
-3. `docker compose -f compose.production.yaml --env-file .env.production up -d`
-   — the migration container applies the new migrations before `control` restarts.
-4. Re-run the §9 checks and one daemon `symmetryd status`.
-
-Migrations are forward-only. There is no supported downgrade path before the first
-tagged release; restoring the database backup is the rollback.
+4. `docker compose -f compose.production.yaml --env-file .env.production up -d`
+   — the migration container creates the schema before `control` starts.
+5. Delete each daemon's state directory, enroll it again, and re-run the §9 checks and
+   `symmetryd status`.
 
 ## 12. Cloak key rotation
 

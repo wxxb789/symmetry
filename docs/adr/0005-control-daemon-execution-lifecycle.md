@@ -26,6 +26,12 @@ cutover, the four-field `StopProof` is only for actual `WaitStopped`. Verified `
 settles an attempt that never started through a separate fenced, replayable transition. It may
 release matching occupancy, but is not OS stop evidence and cannot satisfy Agent Switch I4.
 
+**Amendment ([ADR-0006](0006-pre-1-0-no-compatibility.md), 2026-12-30):** the pre-cutover parts of
+D4 (`legacy_retired` reconciliation) and D8 (the historical proof set keyed by
+`(run_id, launch_id, receipt_id, source)`) are withdrawn. There is no pre-cutover data to reconcile:
+the PostgreSQL baseline keys `run_stops` by `run_id` with the daemon-minted `claim_id`, one Stop
+Proof per Run, and exact replay of that proof stays idempotent.
+
 The [lifecycle design](../design/collaboration-and-context.md#7-formal-state-table--required-property-suite)
 is the approved target, not a claim about the current wire. The [goal queue](../goals/README.md#execution-lifecycle-queue)
 records when each boundary changes.

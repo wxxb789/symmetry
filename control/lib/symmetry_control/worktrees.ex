@@ -1,12 +1,12 @@
 defmodule SymmetryControl.Worktrees do
   @moduledoc """
-  Physical worktree registration, heartbeat bookkeeping, and the single-writer
-  claim keyed by `(instance_id, worktree_id)`.
+  HTTP-facing adapter for physical worktrees: registration, heartbeat bookkeeping and
+  the release endpoints.
 
   Registration collapses every caller path alias onto one Control row because the
-  daemon submits host filesystem identity, not a path. Writer occupancy is created
-  only by bound admission and released only by the same Run's durable stop fact
-  (`StopProof` or verified `NoLaunchStop`).
+  daemon submits host filesystem identity, not a path. Writer occupancy and stop facts
+  belong to `SymmetryControl.Worktrees.Occupancy`; this module resolves the daemon's
+  `local_worktree_id` and shapes the wire acknowledgement.
   """
 
   import Ecto.Query
@@ -15,7 +15,7 @@ defmodule SymmetryControl.Worktrees do
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @type register_error ::
           :unauthorized
@@ -71,9 +71,8 @@ defmodule SymmetryControl.Worktrees do
     with :ok <- same_instance(attrs["instance_id"], instance_id) do
       Repo.transaction(fn ->
         # R2-P2-01: Acquire `worktrees FOR UPDATE` in ONE canonical `ORDER BY id ASC` order
-        # (identical to `register/2`!) BEFORE updating `instances.last_heartbeat_at`, matching the
-        # canonical `task -> worktree -> claim -> instance` global lock order across ALL four
-        # functions (`register`, `heartbeat`, `claim`, `release`) with ZERO cycles!
+        # (identical to `register/2`!) BEFORE updating `instances.last_heartbeat_at`. See the lock
+        # order in `SymmetryControl.Execution.Fence`.
         instance = instance_row_shared!(instance_id)
         now = now()
         worktrees = attrs["worktrees"] || []
@@ -244,19 +243,18 @@ defmodule SymmetryControl.Worktrees do
       end
     end)
 
-    Repo.all(
-      from(q in "worktree_reconcile_requests",
-        where: q.instance_id == ^instance.id and is_nil(q.resolved_at),
-        order_by: [asc: q.worktree_id],
-        limit: @max_reconcile_entries,
-        select: %{
-          local_worktree_id: q.local_worktree_id,
-          reason: q.reason,
-          authoritative_owner_run_id: q.authoritative_owner_run_id,
-          reported_owner_run_id: q.reported_owner_run_id
-        }
-      )
+    from(q in "worktree_reconcile_requests",
+      where: q.instance_id == ^instance.id and is_nil(q.resolved_at),
+      order_by: [asc: q.worktree_id],
+      limit: @max_reconcile_entries,
+      select: %{
+        local_worktree_id: q.local_worktree_id,
+        reason: q.reason,
+        authoritative_owner_run_id: q.authoritative_owner_run_id,
+        reported_owner_run_id: q.reported_owner_run_id
+      }
     )
+    |> Repo.all()
     |> Enum.map(fn row ->
       %{
         local_worktree_id: row.local_worktree_id,
@@ -324,11 +322,11 @@ defmodule SymmetryControl.Worktrees do
   @spec release(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def release(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     with {:ok, worktree_id} <- resolve_worktree_id(instance_id, attrs),
-         {:ok, result} <- WriterLock.release!(worktree_id, credential, attrs) do
-      ack_payload = ack(instance_id, worktree_id, attrs, "unclaimed", result.lock_version, "released")
-      {:ok, ack_payload}
-    else
-      {:error, reason} -> {:error, wire_error(reason)}
+         {:ok, result} <-
+           Occupancy.release(
+             {:wait_stopped, %{credential: credential, worktree_id: worktree_id, stop_proof: attrs["stop_proof"]}}
+           ) do
+      {:ok, released_ack(instance_id, worktree_id, attrs, result.lock_version)}
     end
   end
 
@@ -337,11 +335,18 @@ defmodule SymmetryControl.Worktrees do
   @spec no_launch_stop(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def no_launch_stop(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     with {:ok, worktree_id} <- resolve_worktree_id(instance_id, attrs),
-         {:ok, result} <- WriterLock.no_launch_stop!(worktree_id, credential, attrs) do
-      ack_payload = ack(instance_id, worktree_id, attrs, "unclaimed", result.lock_version, "released")
-      {:ok, ack_payload}
-    else
-      {:error, reason} -> {:error, wire_error(reason)}
+         {:ok, result} <-
+           Occupancy.release(
+             {:no_launch,
+              %{
+                credential: credential,
+                worktree_id: worktree_id,
+                run_id: attrs["run_id"],
+                claim_id: attrs["claim_id"],
+                local_worktree_id: attrs["local_worktree_id"]
+              }}
+           ) do
+      {:ok, released_ack(instance_id, worktree_id, attrs, result.lock_version)}
     end
   end
 
@@ -362,27 +367,8 @@ defmodule SymmetryControl.Worktrees do
     end
   end
 
-  # Every release/no-launch refusal keeps its documented wire code. There is no
-  # catch-all collapse to a generic worktree conflict.
-  defp wire_error(:worktree_not_found), do: :worktree_not_found
-  defp wire_error(:worktree_not_registered), do: :worktree_not_registered
-  defp wire_error(:unauthorized), do: :unauthorized
-  defp wire_error(:unproven_stop), do: :unproven_stop
-  defp wire_error(:stop_proof_mismatch), do: :stop_proof_mismatch
-  defp wire_error(:idempotency_conflict), do: :idempotency_conflict
-  defp wire_error(:worktree_claim_not_found), do: :worktree_claim_not_found
-  defp wire_error(:worktree_claim_not_owned), do: :worktree_claim_not_owned
-  defp wire_error(:switch_in_progress), do: :switch_in_progress
-  defp wire_error(:ownership_lost), do: :ownership_lost
-  defp wire_error(:host_instance_mismatch), do: :host_instance_mismatch
-  defp wire_error(:worktree_claimed), do: :worktree_claimed
-  defp wire_error(:run_not_active), do: :run_not_active
-  defp wire_error(:run_not_writer), do: :run_not_writer
-  defp wire_error(:credential_revoked), do: :credential_revoked
-  defp wire_error(:binding_mismatch), do: :binding_mismatch
-
   defp registration_ack(instance_id, worktree_id_bin, instance, attrs, outcome) do
-    claim = WriterLock.lock!(instance.id, worktree_id_bin)
+    claim = Occupancy.lock!(instance.id, worktree_id_bin)
     state = if claim && claim.owner_run_id, do: "writer", else: "unclaimed"
     lock_version = if claim, do: claim.lock_version, else: 1
     owner = claim && claim.owner_run_id
@@ -502,16 +488,16 @@ defmodule SymmetryControl.Worktrees do
     end
   end
 
-  defp ack(instance_id, worktree_id, attrs, state, lock_version, outcome) do
+  defp released_ack(instance_id, worktree_id, attrs, lock_version) do
     %{
       schema_version: @ack_schema,
       instance_id: instance_id,
       worktree_id: uuid_text(worktree_id),
       local_worktree_id: attrs["local_worktree_id"] || attrs["worktree_id"],
-      owner_run_id: if(state == "writer", do: attrs["owner_run_id"]),
-      state: state,
+      owner_run_id: nil,
+      state: "unclaimed",
       lock_version: lock_version,
-      outcome: outcome
+      outcome: "released"
     }
   end
 

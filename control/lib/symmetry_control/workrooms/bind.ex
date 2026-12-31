@@ -18,7 +18,7 @@ defmodule SymmetryControl.Workrooms.Bind do
   alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
 
   @spec bind_task(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -42,7 +42,7 @@ defmodule SymmetryControl.Workrooms.Bind do
       credential,
       "bind_worktree",
       cmd_attrs,
-      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
       fn ctx ->
         apply_bind(ctx.task, ctx.room, credential, expected_driver, instance_id, local_worktree_id)
       end
@@ -95,7 +95,7 @@ defmodule SymmetryControl.Workrooms.Bind do
     end
   end
 
-  # Canonical order is task -> worktree -> instance (matching Admission and WriterLock):
+  # Canonical order is task -> worktree -> instance (matching Admission and Occupancy):
   # heartbeat holds the instance FOR KEY SHARE while locking worktrees FOR UPDATE, so Bind
   # must never hold the instance lock while waiting for the worktree lock.
   defp lock_bind_target!(instance_id, local_worktree_id, user_id) do

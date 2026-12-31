@@ -14,8 +14,9 @@ defmodule SymmetryControl.Credentials do
   alias SymmetryControl.Credentials.TeamCredential
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
 
-  @active_run_states ["claimed", "running", "stopping"]
+  @active_run_states Run.active_states()
   @provider_key ~r/^[A-Z][A-Z0-9_]{2,63}$/
 
   @doc "Fetches one decrypted team credential for a fenced live run."
@@ -23,9 +24,7 @@ defmodule SymmetryControl.Credentials do
   def fetch(instance_id, name, fence, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       with {:ok, context} <- instance_context(instance_id),
-           # Global lock order across `Runs`, `Ingest`, `Credentials`, and `Quarantine`:
-           # `run -> session -> credential -> lease`. Lock `run` FIRST, then `credential`,
-           # then `lease` so zero cycles can form across all four paths.
+           # `run` before `credential` before `lease`: see the lock order in `Execution.Fence`.
            {:ok, run} <- lock_live_run(context, fence),
            {:ok, credential} <- credential_row(context.team_id, name),
            :ok <- verify_live_lease(run, fence) do
@@ -125,7 +124,7 @@ defmodule SymmetryControl.Credentials do
             end
           end
 
-          {:ok, Map.merge(run, %{claim_uuid: claim_uuid})}
+          {:ok, Map.put(run, :claim_uuid, claim_uuid)}
       end
     else
       _other -> {:error, :run_fence_stale}

@@ -1,4 +1,4 @@
-import type { RoomEvent } from "./wire-schemas.ts";
+import type { RoomEvent } from "./contract.ts";
 
 export const HOSTILE_MARKDOWN = [
   "<script>window.__pwned = 1</script>",

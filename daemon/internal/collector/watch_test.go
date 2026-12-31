@@ -4,47 +4,48 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
 
-func TestHintWatcherSignalsNestedChangesAndNewDirectories(t *testing.T) {
+func TestWritesInNestedAndNewDirectoriesEmitHints(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	root := t.TempDir()
 	nested := filepath.Join(root, "a", "b")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
 	}
-
 	watcher, err := NewHintWatcher([]string{root})
 	if err != nil {
-		t.Fatalf("watcher: %v", err)
+		t.Skipf("fsnotify unavailable: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	defer watcher.Close()
 	watcher.Start(ctx)
-
-	if err := os.WriteFile(filepath.Join(nested, "session.jsonl"), []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
+	hint := func(what string) {
+		t.Helper()
+		select {
+		case <-watcher.Hints():
+		case <-ctx.Done():
+			t.Fatalf("no hint for %s", what)
+		}
 	}
+	writeFile(t, filepath.Join(nested, "s.jsonl"), "x")
+	hint("a nested write")
 
+	created := filepath.Join(root, "new")
+	if err := os.Mkdir(created, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for !slices.Contains(watcher.watcher.WatchList(), created) {
+		hint("a new directory")
+	}
 	select {
 	case <-watcher.Hints():
-	case <-time.After(5 * time.Second):
-		t.Fatal("no hint for nested file write")
+	default:
 	}
-
-	created := filepath.Join(root, "new-dir")
-	if err := os.Mkdir(created, 0o755); err != nil {
-		t.Fatalf("mkdir new: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(created, "later.jsonl"), []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("write later: %v", err)
-	}
-
-	select {
-	case <-watcher.Hints():
-	case <-time.After(5 * time.Second):
-		t.Fatal("no hint for newly created directory")
-	}
+	writeFile(t, filepath.Join(created, "s.jsonl"), "x")
+	hint("a write in the new directory")
 }

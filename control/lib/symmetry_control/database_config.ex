@@ -160,10 +160,11 @@ defmodule SymmetryControl.DatabaseConfig do
     end
   end
 
+  # `URI.decode/1` passes an invalid escape through verbatim instead of raising.
   defp decode!(value) do
-    URI.decode(value)
-  rescue
-    _error -> fail!("DATABASE_URL contains malformed percent encoding")
+    if Regex.match?(~r/%(?![0-9A-Fa-f]{2})/, value),
+      do: fail!("DATABASE_URL contains malformed percent encoding"),
+      else: URI.decode(value)
   end
 
   defp userinfo!(nil), do: {nil, nil}

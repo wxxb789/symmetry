@@ -38,13 +38,17 @@ func BuildSeed(inputs ContextInputs) string {
 		fmt.Sprintf("## Switch Goal\nContinue as the target writer (%s) in the same worktree. Preserve dirty files.", inputs.TargetKind),
 	}
 
+	const truncated = "\n\n[truncated]"
 	var builder strings.Builder
-	for _, section := range sections {
-		if builder.Len()+len(section)+2 > seedCap {
-			remaining := seedCap - builder.Len()
-			if remaining > 64 {
-				builder.WriteString("\n\n[truncated]")
-			}
+	for index, section := range sections {
+		// Every section but the last leaves room for the marker, so a dropped
+		// section is always reported.
+		limit := seedCap
+		if index < len(sections)-1 {
+			limit -= len(truncated)
+		}
+		if builder.Len()+len(section)+2 > limit {
+			builder.WriteString(truncated)
 			break
 		}
 		if builder.Len() > 0 {

@@ -25,6 +25,7 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Execution.Forfeit
   alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
@@ -271,7 +272,7 @@ defmodule SymmetryControl.Accounts do
 
   defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
     from(r in "runs",
-      where: r.instance_id == type(^instance_id, :binary_id) and r.state in ["claimed", "running", "stopping"]
+      where: r.instance_id == type(^instance_id, :binary_id) and r.state in ^Run.active_states()
     )
     |> Query.room_ids_for_runs()
     |> Enum.each(&Notify.invalidate_previews(&1, %{}))
@@ -295,7 +296,7 @@ defmodule SymmetryControl.Accounts do
   and optional `credential_fingerprint` (P1-04). Never self-declared at enrollment and
   automatically cleared on revoke or re-enrollment.
   """
-  defdelegate attest_isolated_vcs_custody(instance_id, operator_user_id, attrs_or_verified),
+  defdelegate attest_isolated_vcs_custody(instance_id, operator_user_id, attrs),
     to: AutomationGrants
 
   defp consume_enrollment(access_token, attrs, re_enroll_instance_id) do

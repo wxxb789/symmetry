@@ -1,8 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
-import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
-import type { ActiveRunProjection, PendingApprovalProjection } from "../lib/wire-schemas.ts";
+import type { LiveWorkroom } from "../lib/live-workroom.ts";
+import type {
+  ActiveRunProjection,
+  OwnedInstanceSummary,
+  PendingApprovalProjection,
+  RelayTransferPreview,
+  Teammate,
+} from "../lib/contract.ts";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
@@ -11,7 +17,6 @@ import { Composer } from "./composer.tsx";
 import { BindWorktreeDialog, RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
 import { Inspector, commandNotice, takeoverLabel } from "./inspector.tsx";
 import { profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
-import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
 
 const LENSES = [
@@ -44,9 +49,9 @@ export interface WorkroomMeta {
   readonly onBound?: () => void;
 }
 
-export function WorkroomPage(props: { readonly source: WorkroomSource; readonly meta: WorkroomMeta; readonly userId: string }): JSX.Element {
+export function WorkroomPage(props: { readonly room: LiveWorkroom; readonly meta: WorkroomMeta; readonly userId: string }): JSX.Element {
   const shell = useContext(ShellContext);
-  const source = untrack(() => props.source);
+  const room = untrack(() => props.room);
   const [search, setSearch] = useSearchParams();
   const lens = (): Lens => {
     const value = search["lens"];
@@ -58,29 +63,29 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   const modePopover = createPopoverController();
   let springTimer: number | undefined;
   onSettled(() => () => window.clearTimeout(springTimer));
-  const driver = source.view.driver;
+  const driver = room.view.driver;
   const auto = createMemo(() => {
     const mode = driver()?.execution_mode;
     return mode === "gdd" || mode === "trigger";
   });
-  const pause = createMemo(() => source.view.commands().findLast((command) => command.kind === "pause_takeover"));
-  const streamingActive = createMemo(() => source.view.activeTurnCount() > 0);
-  const latestReceipt = source.view.latestSwitchReceipt;
+  const pause = createMemo(() => room.commands.latest("pause_takeover"));
+  const streamingActive = createMemo(() => room.view.activeTurnCount() > 0);
+  const latestReceipt = room.view.latestSwitchReceipt;
   const isDriver = (): boolean => driver()?.driver_user_id === props.userId;
-  const taskId = (): string | null => source.taskId ?? props.meta.taskId ?? null;
+  const taskId = (): string | null => props.meta.taskId ?? null;
   const claim = createMemo(() => {
-    const value = source.view.worktreeClaim();
+    const value = room.view.worktreeClaim();
     if (value === null) return null;
     const ownerRunId = value.owner_run_id;
-    const runs = source.view.activeRuns() ?? props.meta.activeRuns ?? [];
+    const runs = room.view.activeRuns() ?? props.meta.activeRuns ?? [];
     const ownerRun = ownerRunId === null ? undefined : runs.find((run) => run.run_id === ownerRunId);
     const holder = ownerRun?.agent_profile ?? null;
     if (ownerRunId === null && holder === null) return null;
-    const diffBranch = source.view.diff()?.branch ?? null;
+    const diffBranch = room.view.diff()?.branch ?? null;
     const headOid =
-      source.view.gddStage()?.subject_commit_oid ??
+      room.view.gddStage()?.subject_commit_oid ??
       props.meta.gddStageSubjectOid ??
-      source.view.diff()?.head ??
+      room.view.diff()?.head ??
       null;
     const ref = diffBranch !== null && headOid !== null ? ` · ${diffBranch}@${headOid.slice(0, 7)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
     return { ownerRunId, holder, ref };
@@ -109,7 +114,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     },
   );
   const latestRelay = createMemo(() => {
-    const entries = source.view.entries();
+    const entries = room.view.entries();
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const entry = entries[i];
       if (entry?.type === "event" && entry.event.kind === "relay_state") {
@@ -122,7 +127,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     return null;
   });
   const showTelemetryRibbon = createMemo(() => claim() !== null || latestRelay() !== null || (props.meta.hostHostname ?? null) !== null);
-  const gddStage = source.view.gddStage;
+  const gddStage = room.view.gddStage;
 
   const springReset = (): void => {
     setSpringing(true);
@@ -196,26 +201,13 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                 type="button"
                 class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary disabled:opacity-60"
                 disabled={pause()?.status === "pending"}
-                onClick={() => {
-                  const current = pause();
-                  // A takeover without a receipt is retried under its original id and payload (read back, never applied twice).
-                  if (current?.status === "unknown") source.send(current.kind, current.payload, current.clientMsgId);
-                  else {
-                    const boundTask = taskId();
-                    source.send("pause_takeover", {
-                      ...(boundTask === null ? {} : { task_id: boundTask }),
-                      expected_driver_revision: driver()?.driver_revision ?? 0,
-                      expected_mode_generation: driver()?.mode_generation ?? 0,
-                    });
-                  }
-                }}
+                onClick={room.commands.pauseTakeover}
               >
                 {takeoverLabel(pause(), "Pause & Take Over")}
               </button>
             </Show>
             <SwitchAgentDialog
-              source={source}
-              taskId={taskId()}
+              room={room}
               currentProfile={claim()?.holder ?? null}
               ownerRunId={claim()?.ownerRunId ?? null}
               isDriver={isDriver()}
@@ -224,14 +216,14 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             <Show when={taskId() !== null && props.meta.hostInstanceId === null}>
               <BindWorktreeDialog
                 taskId={taskId()}
-                driverRevision={driver()?.driver_revision ?? 1}
+                driverRevision={room.commands.driverRevision()}
                 isDriver={isDriver()}
                 ownedInstances={props.meta.ownedInstances ?? []}
                 {...(props.meta.onBound === undefined ? {} : { onBound: props.meta.onBound })}
               />
             </Show>
             <RelayDialog
-              source={source}
+              room={room}
               hostHostname={props.meta.hostHostname ?? null}
               teammates={props.meta.teammates ?? []}
               ownedInstances={props.meta.ownedInstances ?? []}
@@ -258,7 +250,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                     <Show when={props.meta.boundWorktreePath}>
                       {(path) => <span class="font-mono text-mono-xs text-ink-secondary"> · {path()}</span>}
                     </Show>
-                    <span> · {source.state() === "live" ? "worktree intact" : `connection ${source.state()}`}</span>
+                    <span> · {room.state() === "live" ? "worktree intact" : `connection ${room.state()}`}</span>
                   </>
                 }
               >
@@ -286,7 +278,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                 when={claim()}
                 fallback={
                   <>
-                    Connection · <span class="text-on-surface">{source.state()}</span>
+                    Connection · <span class="text-on-surface">{room.state()}</span>
                   </>
                 }
               >
@@ -302,23 +294,21 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
           </div>
         </Show>
         <Timeline
-          source={source}
-          scrollKey={`workroom:${source.workroomId}`}
+          room={room}
+          scrollKey={`workroom:${room.workroomId}`}
           lens={lens()}
           userNames={userNames()}
           streamProfile={claim()?.holder ?? null}
         />
         <Composer
-          workroomId={source.workroomId}
+          workroomId={room.workroomId}
           target={profileLabel(claim()?.holder ?? "codex")}
           streamingActive={streamingActive()}
-          confirmedLive={source.state() === "live"}
-          onSend={(body, clientMsgId) => source.send("post_message", { body }, clientMsgId)}
-          restore={(clientMsgId, body) => {
-            source.channel.restoreCommand("post_message", clientMsgId, { body });
-            source.view.sync();
-          }}
-          command={(clientMsgId) => source.view.commands().find((command) => command.clientMsgId === clientMsgId)}
+          confirmedLive={room.state() === "live"}
+          onSend={room.commands.postMessage}
+          onRetry={room.commands.retry}
+          restore={room.commands.restoreMessage}
+          command={room.commands.command}
         />
       </main>
       <InspectorSplitter onSpringReset={springReset} />
@@ -329,8 +319,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
       >
         <div class="h-full" style={{ width: `${String(shell.inspectorWidth())}px` }}>
           <Inspector
-            source={source}
-            taskId={taskId()}
+            room={room}
             userId={props.userId}
             tab={tab()}
             onTab={(next) => setSearch({ tab: next })}

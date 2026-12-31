@@ -249,26 +249,6 @@ func ExportCandidateBundle(ctx context.Context, worktreeDir string, candidate Re
 	return nil
 }
 
-// ImportCandidateBundle verifies and imports a consented Git bundle into a destination
-// worktree using Goal 0012 shadow-repo isolation, stages & verifies all blobs + file modes
-// in a clean fenced temp directory FIRST, and copies into the destination using `os.OpenRoot`
-// (no-follow symlink/reparse containment) so a symlink can NEVER escape the destination checkout
-// and partial errors never leave half-written destination files (New P1, P2-09).
-func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, error) {
-	candidate, _, cleanup, err := ImportCandidateBundleTransactional(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA)
-	if cleanup != nil {
-		cleanup()
-	}
-	return candidate, err
-}
-
-// ImportCandidateBundleTransactional performs the full no-follow staged import and returns
-// BOTH a `rollback` function (restoring every overwritten/deleted file if Control completion
-// rejects!) and a `cleanup` function (deleting the backup directory once settled) (R3 New P1).
-func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, func() error, func(), error) {
-	return ImportCandidateBundleRecoverable(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA, "", nil, "")
-}
-
 // ImportCandidateBundleRecoverable stages blobs, backs up ALL destination files that will
 // be overwritten or deleted, persists a durable recovery record in `journal` BEFORE touching
 // ANY destination file, promotes files through anchored no-follow component opens, and

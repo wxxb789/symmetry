@@ -4,11 +4,13 @@
   "type": "object",
   "properties": {
     "session": {
-      "$ref": "#/$defs/RecordUnknown"
+      "$ref": "#/$defs/PortalArchivedSession"
     },
     "turns": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalArchivedTurn"
+      },
       "maxItems": 500
     },
     "has_older": {
@@ -18,14 +20,26 @@
       "type": "boolean"
     },
     "window_start_seq": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PortalCount"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
     },
     "window_end_seq": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PortalCount"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
     }
   },
   "required": [
@@ -37,10 +51,237 @@
     "window_end_seq"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "PortalArchivedSession": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "native_session_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "harness_kind": {
+          "type": "string"
+        },
+        "harness_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "origin_kind": {
+          "type": "string"
+        },
+        "git_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head_oid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "project_slug": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "member_name": {
+          "type": "string"
+        },
+        "turn_count": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "last_activity_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "matching_turns": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "files_touched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "native_session_id",
+        "title",
+        "harness_kind",
+        "harness_version",
+        "origin",
+        "origin_kind",
+        "git_branch",
+        "head_oid",
+        "outcome",
+        "project_id",
+        "project_slug",
+        "user_id",
+        "member_name",
+        "turn_count",
+        "incarnation_seq",
+        "started_at",
+        "last_activity_at",
+        "files_touched"
+      ],
+      "additionalProperties": false
+    },
+    "PortalArchivedTurn": {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "turn_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "role": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_touched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "content_text": {
+          "type": "string"
+        },
+        "is_quarantined": {
+          "type": "boolean"
+        },
+        "is_imported_seed": {
+          "type": "boolean"
+        },
+        "occurred_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "turn_id",
+        "session_id",
+        "incarnation_seq",
+        "turn_seq",
+        "role",
+        "model",
+        "tool_name",
+        "files_touched",
+        "content_text",
+        "is_quarantined",
+        "is_imported_seed",
+        "occurred_at"
+      ],
+      "additionalProperties": false
+    },
+    "PortalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
     }
   },
   "additionalProperties": false

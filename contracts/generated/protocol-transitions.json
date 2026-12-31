@@ -131,12 +131,6 @@
     "key": "instance_id,local_worktree_id",
     "replay": "stable-id"
   },
-  "claim-worktree": {
-    "surface": "retired",
-    "operation": "—",
-    "key": "—",
-    "replay": "—"
-  },
   "release-worktree": {
     "surface": "daemon",
     "operation": "Instances_releaseWorktree",
@@ -173,23 +167,11 @@
     "key": "—",
     "replay": "—"
   },
-  "legacy-claim-cli": {
-    "surface": "retired",
-    "operation": "—",
-    "key": "—",
-    "replay": "—"
-  },
   "bind-task": {
     "surface": "control",
     "operation": "—",
     "key": "task_id,expected_driver_revision",
     "replay": "matching-binding"
-  },
-  "reconcile-historical-stops": {
-    "surface": "control",
-    "operation": "—",
-    "key": "run_id,launch_id,receipt_id,source",
-    "replay": "exact-evidence"
   },
   "initiate-switch": {
     "surface": "control",
@@ -418,11 +400,5 @@
     "operation": "session:*/checkin",
     "key": "no-durable-key",
     "replay": "fresh-sample"
-  },
-  "retired-transport": {
-    "surface": "retired",
-    "operation": "—",
-    "key": "—",
-    "replay": "—"
   }
 }

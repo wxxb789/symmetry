@@ -1,14 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import type { LiveWorkroom } from "../lib/live-workroom.ts";
 import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
 import { createVirtualList } from "../lib/virtualizer.ts";
-import type { ActiveRunProjection, PendingApprovalProjection, PlanItem } from "../lib/wire-schemas.ts";
+import type { ActiveRunProjection, PendingApprovalProjection, PlanItem } from "../lib/contract.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diff.ts";
 import { authorLabel, profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
-import type { WorkroomSource } from "./source.ts";
 
 const DIFF_ROW_HEIGHT = 28;
 
@@ -145,20 +145,12 @@ function DiffCard(props: {
   );
 }
 
-const TAKEOVER_LABEL: Record<string, string> = {
-  superseded: "Takeover applied · the queued automation step was superseded before dispatch.",
-  potentially_issued: "Takeover applied · the automation step may already have been sent; awaiting provider readback.",
-  unknown_needs_readback: "Takeover applied · whether the automation step was sent is unknown until readback.",
-  already_issued: "Takeover applied · the automation step had already been sent.",
-  aborted_before_send: "Takeover applied · the automation step was aborted before sending.",
-};
-
 export function commandNotice(command: CommandEntry | undefined): string | null {
   if (command === undefined) return null;
   if (command.status === "pending") return "Requesting takeover…";
   if (command.status === "unknown") return "No reply from Control · the takeover may or may not have applied. Retry checks it with the same request.";
   if (command.status === "rejected") return command.reason === "driver_revision_mismatch" ? "Not applied · someone else changed the driver first." : `Not applied · ${command.reason ?? "rejected"}.`;
-  return command.outcome === null ? "Driver changed." : (TAKEOVER_LABEL[command.outcome] ?? null);
+  return "Driver changed.";
 }
 
 /** Button text for a takeover control: pending disables it, an unknown outcome offers a same-id retry. */
@@ -168,8 +160,7 @@ export function takeoverLabel(command: CommandEntry | undefined, idle: string): 
 }
 
 export function Inspector(props: {
-  readonly source: WorkroomSource;
-  readonly taskId?: string | null;
+  readonly room: LiveWorkroom;
   readonly userId: string;
   readonly tab: string;
   readonly onTab: (tab: string) => void;
@@ -179,7 +170,7 @@ export function Inspector(props: {
   readonly overviewPendingApprovals?: readonly PendingApprovalProjection[];
   readonly userNames?: UserNameLookup;
 }): JSX.Element {
-  const view = (): WorkroomSource["view"] => props.source.view;
+  const view = (): LiveWorkroom["view"] => props.room.view;
 
   // P2-02: Parse ONLY the authoritative daemon-reported `view().diff().patch_preview`,
   // NEVER transcript markdown ```diff fences (so chat cannot spoof the working diff and
@@ -194,17 +185,8 @@ export function Inspector(props: {
   const gddStage = createMemo(() => view().gddStage());
   const displayOid = createMemo(() => gddStage()?.subject_commit_oid ?? props.gddStageSubjectOid ?? authoritativeDiff()?.head ?? null);
 
-  const planCommand = createMemo(() => view().commands().findLast((c) => c.kind === "update_plan_item"));
-  const pendingPlanByKey = createMemo(() => {
-    const map = new Map<string, CommandEntry>();
-    for (const cmd of view().commands()) {
-      if (cmd.kind !== "update_plan_item") continue;
-      if (cmd.status !== "pending" && cmd.status !== "unknown") continue;
-      const key = cmd.payload["item_key"];
-      if (typeof key === "string") map.set(key, cmd);
-    }
-    return map;
-  });
+  const commands = (): LiveWorkroom["commands"] => props.room.commands;
+  const planCommand = createMemo(() => commands().latest("update_plan_item"));
   const planItems = createMemo<readonly PlanItem[]>(() => view().plan().toSorted((a, b) => a.ordinal - b.ordinal));
 
   const claimInfo = createMemo(() => {
@@ -281,43 +263,9 @@ export function Inspector(props: {
       .slice(-10);
   });
 
-  const takeover = createMemo(() => view().commands().findLast((c) => c.kind === "take_driver" || c.kind === "pause_takeover"));
-  const approvalCommand = createMemo(() => view().commands().findLast((c) => c.kind === "approve_tool"));
-  const approvalByRequestId = createMemo(() => {
-    const map = new Map<string, CommandEntry>();
-    for (const cmd of view().commands()) {
-      if (cmd.kind !== "approve_tool") continue;
-      if (cmd.status !== "pending" && cmd.status !== "unknown") continue;
-      const id = cmd.payload["approval_request_id"];
-      if (typeof id === "string") map.set(id, cmd);
-    }
-    return map;
-  });
+  const takeover = createMemo(() => commands().takeover());
+  const approvalCommand = createMemo(() => commands().latest("approve_tool"));
   const isDriver = (): boolean => view().driver()?.driver_user_id === props.userId;
-
-  const submitApproval = (approvalId: string, decision: "approved" | "rejected"): void => {
-    const existing = approvalByRequestId().get(approvalId);
-    if (existing?.status === "pending") return;
-    if (existing?.status === "unknown") {
-      props.source.send(existing.kind, existing.payload, existing.clientMsgId);
-      return;
-    }
-    props.source.send("approve_tool", {
-      approval_request_id: approvalId,
-      decision,
-    });
-  };
-
-  const togglePlanItem = (item: PlanItem): void => {
-    const existing = pendingPlanByKey().get(item.item_key);
-    if (existing?.status === "pending") return;
-    if (existing?.status === "unknown") {
-      props.source.send(existing.kind, existing.payload, existing.clientMsgId);
-      return;
-    }
-    const nextState: PlanItem["state"] = item.state === "done" ? "pending" : "done";
-    props.source.send("update_plan_item", { item_key: item.item_key, state: nextState });
-  };
 
   const tabs = createMemo(() => [
     { value: "plan", label: "Plan" },
@@ -358,7 +306,7 @@ export function Inspector(props: {
                 <ol class="flex flex-col gap-xs text-body-sm text-ink-secondary">
                   <For each={planItems()}>
                     {(item, i) => {
-                      const pendingCmd = (): CommandEntry | undefined => pendingPlanByKey().get(item.item_key);
+                      const pendingCmd = (): CommandEntry | undefined => commands().planItem(item.item_key);
                       const optimisticState = (): PlanItem["state"] => {
                         const cmd = pendingCmd();
                         if (cmd?.status === "pending" && typeof cmd.payload["state"] === "string") {
@@ -381,7 +329,7 @@ export function Inspector(props: {
                                 ? "border-emerald bg-emerald-tint text-emerald"
                                 : "border-hairline bg-canvas text-ink-secondary hover:border-primary",
                             ]}
-                            onClick={() => togglePlanItem(item)}
+                            onClick={() => commands().togglePlanItem(item)}
                           >
                             <span aria-hidden="true">{pendingCmd()?.status === "pending" ? "…" : optimisticState() === "done" ? "✓" : String(i() + 1)}</span>
                           </button>
@@ -431,7 +379,7 @@ export function Inspector(props: {
                     const tool = req.payload.tool_name || req.payload.tool || "tool";
                     const cmd = req.payload.command ?? "";
                     const summary = req.payload.summary ?? "";
-                    const reqCmd = (): CommandEntry | undefined => approvalByRequestId().get(req.approval_id);
+                    const reqCmd = (): CommandEntry | undefined => commands().approval(req.approval_id);
                     const unknownDecision = (): string | null => {
                       const entry = reqCmd();
                       if (entry?.status !== "unknown") return null;
@@ -466,7 +414,7 @@ export function Inspector(props: {
                                     type="button"
                                     disabled={!isDriver() || reqCmd()?.status === "pending"}
                                     class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary disabled:opacity-50"
-                                    onClick={() => submitApproval(req.approval_id, "approved")}
+                                    onClick={() => commands().decideApproval(req.approval_id, "approved")}
                                   >
                                     Approve Tool
                                   </button>
@@ -474,7 +422,7 @@ export function Inspector(props: {
                                     type="button"
                                     disabled={!isDriver() || reqCmd()?.status === "pending"}
                                     class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel disabled:opacity-50"
-                                    onClick={() => submitApproval(req.approval_id, "rejected")}
+                                    onClick={() => commands().decideApproval(req.approval_id, "rejected")}
                                   >
                                     Reject Tool
                                   </button>
@@ -484,7 +432,7 @@ export function Inspector(props: {
                               <button
                                 type="button"
                                 class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
-                                onClick={() => submitApproval(req.approval_id, "approved")}
+                                onClick={() => commands().decideApproval(req.approval_id, "approved")}
                               >
                                 {unknownDecision() === "rejected" ? "Retry Reject Tool" : "Retry Approve Tool"}
                               </button>
@@ -563,18 +511,7 @@ export function Inspector(props: {
                 class="inline-flex min-h-9 items-center justify-center rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
                 disabled={takeover()?.status === "pending"}
                 aria-describedby="take-driver-status"
-                onClick={() => {
-                  const current = takeover();
-                  if (current?.status === "unknown") props.source.send(current.kind, current.payload, current.clientMsgId);
-                  else {
-                    const boundTask = props.taskId ?? props.source.taskId ?? null;
-                    props.source.send("take_driver", {
-                      ...(boundTask === null ? {} : { task_id: boundTask }),
-                      expected_driver_user_id: view().driver()?.driver_user_id ?? null,
-                      expected_driver_revision: view().driver()?.driver_revision ?? 0,
-                    });
-                  }
-                }}
+                onClick={() => commands().takeDriver()}
               >
                 {takeoverLabel(takeover(), "Take Driver")}
               </button>

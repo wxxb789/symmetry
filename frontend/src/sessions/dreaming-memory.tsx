@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { MemoryNote, MemoryRevision } from "../lib/portal-schemas.ts";
+import type { MemoryNote, MemoryRevision } from "../lib/contract.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
 import { Icon } from "../shell/icons.tsx";
@@ -222,7 +222,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                 const isConflict = (): boolean => note.state === "proposed_conflict";
                 const isSelected = (): boolean => props.selectedNoteId === note.note_id;
                 const menuPopover = createPopoverController();
-                const revCount = (): number => Math.max(note.revision_count ?? 0, note.revisions.length);
+                const revCount = (): number => Math.max(note.revision_count, note.revisions.length);
                 const revisionsList = (): readonly MemoryRevision[] => {
                   const raw = loadedRevisions()[note.note_id] ?? note.revisions;
                   const redacted = props.redactedRevisionIds;
@@ -351,7 +351,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                       <div class="flex flex-wrap items-center gap-md">
                         <Show
                           when={(current()?.citations.length ?? 0) > 0}
-                          fallback={<span class="font-mono text-mono-xs text-ink-muted">{note.category.replaceAll("_", " ")}</span>}
+                          fallback={<span class="font-mono text-mono-xs text-ink-secondary">{note.category.replaceAll("_", " ")}</span>}
                         >
                           <For each={current()?.citations ?? []}>
                             {(cite, index) => (

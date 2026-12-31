@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -137,9 +136,6 @@ func NewRelay(workroomID string, store Store, sink Sink) *Relay {
 		commandTimeout: 10 * time.Second,
 	}
 }
-
-// SetCommandHandler installs the command executor.
-func (r *Relay) SetCommandHandler(handler CommandHandler) { r.onCommand = handler }
 
 // SetCommandResultHandler installs a command executor returning verified turn proof (P1-03).
 func (r *Relay) SetCommandResultHandler(handler CommandResultHandler) { r.onCommandTurn = handler }
@@ -759,21 +755,4 @@ func turnSet(turns []Turn) map[string]Turn {
 		set[turn.RunID+":"+turn.TurnID] = turn
 	}
 	return set
-}
-
-// ActiveTurns returns the authoritative active set sorted by identity.
-func (r *Relay) ActiveTurns() []Turn {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	turns := make([]Turn, 0, len(r.active))
-	for _, turn := range r.active {
-		turns = append(turns, turn)
-	}
-	sort.Slice(turns, func(i, j int) bool {
-		if turns[i].RunID == turns[j].RunID {
-			return turns[i].TurnID < turns[j].TurnID
-		}
-		return turns[i].RunID < turns[j].RunID
-	})
-	return turns
 }

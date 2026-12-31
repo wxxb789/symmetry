@@ -58,9 +58,9 @@ defmodule SymmetryControlWeb.InstanceController do
          {:ok, instance} <-
            Accounts.attest_isolated_vcs_custody(instance_id, conn.assigns.credential.user_id, %{
              verified: verified,
-             provider: body["provider"] || body["isolated_vcs_provider"],
-             principal: body["principal"] || body["isolated_vcs_principal"],
-             credential_fingerprint: body["credential_fingerprint"] || body["isolated_vcs_credential_fingerprint"]
+             provider: body["provider"],
+             principal: body["principal"],
+             credential_fingerprint: body["credential_fingerprint"]
            }) do
       Protocol.json(conn, :ok, %{
         "instance_id" => instance.id,

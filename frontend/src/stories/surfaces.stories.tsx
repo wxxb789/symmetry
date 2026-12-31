@@ -5,7 +5,7 @@ import type { Meta, StoryObj } from "storybook-solidjs-vite";
 import { BoardView } from "../board/board-page.tsx";
 import { InboxView } from "../inbox/inbox-page.tsx";
 import { InstancesFleetView } from "../instances/instances-page.tsx";
-import type { BoardResponse, FleetResponse, InboxResponse, ArchivedSession, ArchivedTurn, MemoryNote, SearchTurnHit } from "../lib/portal-schemas.ts";
+import type { BoardResponse, CliCapability, FleetResponse, InboxResponse, ArchivedSession, ArchivedTurn, MemoryNote, SearchTurnHit } from "../lib/contract.ts";
 import { SessionsMemoryView } from "../sessions/sessions-page.tsx";
 import { AppShell } from "../shell/app-shell.tsx";
 import { FIXTURE_USER } from "../workroom/fixture-workroom.tsx";
@@ -66,6 +66,8 @@ const DEMO_INBOX: InboxResponse = {
 const DEMO_BOARD: BoardResponse = {
   projects: [{ id: "proj-1", name: "Symmetry Core", slug: "sym" }],
   workrooms: [],
+  has_more: false,
+  next_cursor: null,
   tasks: [
     {
       id: "t-142",
@@ -87,6 +89,9 @@ const DEMO_BOARD: BoardResponse = {
       room_seq: 44,
       updated_at: "2026-12-10T10:19:00Z",
       inserted_at: "2026-12-10T09:00:00Z",
+      lock_version: 3,
+      state_version: 3,
+      allowed_actions: { can_takeover: true, can_switch_agent: true, can_cancel: true, can_update_state: true, is_driver: true, disabled_reason: null },
     },
     {
       id: "t-138",
@@ -108,6 +113,9 @@ const DEMO_BOARD: BoardResponse = {
       room_seq: 28,
       updated_at: "2026-12-10T08:40:00Z",
       inserted_at: "2026-12-09T14:00:00Z",
+      lock_version: 2,
+      state_version: 2,
+      allowed_actions: { can_takeover: true, can_switch_agent: true, can_cancel: true, can_update_state: true, is_driver: false, disabled_reason: null },
     },
   ],
 };
@@ -132,6 +140,7 @@ const DEMO_SESSIONS: readonly ArchivedSession[] = [
     incarnation_seq: 1,
     started_at: "2026-12-10T09:10:00Z",
     last_activity_at: "2026-12-10T10:15:00Z",
+    files_touched: [],
   },
 ];
 
@@ -148,6 +157,10 @@ const DEMO_HITS: readonly SearchTurnHit[] = [
     tool_name: "write_file",
     snippet: { text: "Resolve --git-dir via st_dev and st_ino to defeat bind-mount aliasing.", match_spans: [[22, 28], [33, 39]] },
     occurred_at: "2026-12-10T10:12:00Z",
+    files_touched: ["daemon/internal/workspace/identity_posix.go"],
+    match_field: "content_text",
+    matched_in: "content_text",
+    portal_path: "/portal/archive/sess-142?incarnation=1#turn-24",
   },
 ];
 
@@ -175,6 +188,8 @@ const DEMO_NOTES: readonly MemoryNote[] = [
     slug: "worktree-inode-lock",
     category: "architecture_decision",
     state: "proposed_conflict",
+    lock_version: 2,
+    revision_count: 2,
     pinned: true,
     pinned_by_user_id: FIXTURE_USER.id,
     superseded_by_note_id: null,
@@ -217,7 +232,39 @@ const DEMO_NOTES: readonly MemoryNote[] = [
   },
 ];
 
+function demoHarness(
+  kind: CliCapability["kind"],
+  steerMode: CliCapability["capabilities"]["steer_mode"],
+  readonly: boolean,
+): CliCapability {
+  const capabilities: CliCapability["capabilities"] = {
+    start: true,
+    stream_events: true,
+    cancel: true,
+    steer_mode: steerMode,
+    resume: true,
+    readonly_enforcement: readonly ? "os_sandbox" : "none",
+    local_ccc_target: true,
+    approval_bridge: true,
+    usage_reporting: "exact",
+  };
+  return {
+    kind,
+    installed: true,
+    version_source: "executable_probe",
+    capabilities,
+    declared_capabilities: capabilities,
+    verified: { executable_resolved: true, version_responded: true, local_ccc_resolved: true },
+    models: [],
+    model_source: "not_advertised",
+    probed_at: "2026-12-10T10:10:00Z",
+    probe_timed_out: false,
+    output_overflow: false,
+  };
+}
+
 const DEMO_FLEET: FleetResponse = {
+  team_id: "team-1",
   instances: [
     {
       instance_id: "inst-1",
@@ -232,13 +279,11 @@ const DEMO_FLEET: FleetResponse = {
       bundle_revision_id: "brev-24",
       bundle_revision: 24,
       manifest_sha256: "9c4e12ab34567890",
+      presence_state: "online",
       drift_count: 0,
       drift: {},
       provenance: [],
-      harnesses: [
-        { kind: "codex", transport: "RPC", steer_mode: "native_mid_turn", readonly_mode: true, approval_bridge: true, ccc_switch: true },
-        { kind: "omp", transport: "RPC", steer_mode: "native_mid_turn", readonly_mode: true, approval_bridge: true, ccc_switch: true },
-      ],
+      harnesses: [demoHarness("codex", "native_mid_turn", true), demoHarness("omp", "native_mid_turn", true)],
       reported_at: "2026-12-10T10:15:00Z",
     },
     {
@@ -254,10 +299,22 @@ const DEMO_FLEET: FleetResponse = {
       bundle_revision_id: "brev-23",
       bundle_revision: 23,
       manifest_sha256: "7a1d00ef99887766",
+      presence_state: "online",
       drift_count: 1,
       drift: { modified: ["~/.codex/config.toml"] },
-      provenance: [{ artifact_id: "codex-mcp", target_path: "~/.codex/config.toml", status: "merge_required" }],
-      harnesses: [{ kind: "claude_code", transport: "PTY", steer_mode: "queue", readonly_mode: false, approval_bridge: true, ccc_switch: true }],
+      provenance: [
+        {
+          artifact_id: "codex-mcp",
+          kind: "mcp_server",
+          scope: "team",
+          target_path: "~/.codex/config.toml",
+          bundle_revision_id: "brev-23",
+          content_sha256: "7a1d00ef99887766",
+          received_at: "2026-12-10T10:10:00Z",
+          summary: "Team bundle v23 applied",
+        },
+      ],
+      harnesses: [demoHarness("claude_code", "next_turn", false)],
       reported_at: "2026-12-10T10:10:00Z",
     },
   ],
@@ -288,7 +345,7 @@ const DEMO_FLEET: FleetResponse = {
     inserted_at: "2026-12-10T08:00:00Z",
     artifacts: [
       { id: "worktree-gc-prune", kind: "skill", scope: "team", target_path: ".agents/skills/worktree-gc-prune/run.sh", content_sha256: "abc123", executable: true, approved: false, approval_state: "pending" },
-      { id: "symmetry-rules", kind: "rules", scope: "team", target_path: "AGENTS.md", content_sha256: "def456", executable: false, approved: false, approval_state: "not_required" },
+      { id: "symmetry-rules", kind: "rule", scope: "team", target_path: "AGENTS.md", content_sha256: "def456", executable: false, approved: false, approval_state: "not_required" },
     ],
   },
   pending_approvals: [

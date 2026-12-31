@@ -6,41 +6,44 @@
     "mode": {
       "anyOf": [
         {
-          "type": "string"
+          "type": "string",
+          "const": "browse"
         },
         {
-          "type": "null"
+          "type": "string",
+          "const": "search"
         }
       ]
     },
     "query": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "type": "string"
     },
     "projects": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "portal-project-ref.schema.json"
+      },
       "maxItems": 200
     },
     "members": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalMemberRef"
+      },
       "maxItems": 200
     },
     "sessions": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalArchivedSession"
+      },
       "maxItems": 200
     },
     "turn_hits": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalSearchTurnHit"
+      },
       "maxItems": 200
     },
     "has_more": {
@@ -80,7 +83,330 @@
     "sessions",
     "turn_hits",
     "has_more",
-    "turns_has_more"
+    "next_cursor",
+    "turns_has_more",
+    "turns_next_cursor"
   ],
+  "$defs": {
+    "PortalMemberRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "uuid.schema.json"
+        },
+        "display_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "display_name"
+      ],
+      "additionalProperties": false
+    },
+    "PortalArchivedSession": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "native_session_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "harness_kind": {
+          "type": "string"
+        },
+        "harness_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "origin_kind": {
+          "type": "string"
+        },
+        "git_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head_oid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "project_slug": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "member_name": {
+          "type": "string"
+        },
+        "turn_count": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "last_activity_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "matching_turns": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "files_touched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "native_session_id",
+        "title",
+        "harness_kind",
+        "harness_version",
+        "origin",
+        "origin_kind",
+        "git_branch",
+        "head_oid",
+        "outcome",
+        "project_id",
+        "project_slug",
+        "user_id",
+        "member_name",
+        "turn_count",
+        "incarnation_seq",
+        "started_at",
+        "last_activity_at",
+        "files_touched"
+      ],
+      "additionalProperties": false
+    },
+    "PortalSearchTurnHit": {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "turn_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "role": {
+          "type": "string"
+        },
+        "harness_kind": {
+          "type": "string"
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "tool_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_touched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "occurred_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "snippet": {
+          "$ref": "#/$defs/PortalSearchSnippet"
+        },
+        "match_field": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "content_text"
+            },
+            {
+              "type": "string",
+              "const": "tool_name"
+            },
+            {
+              "type": "string",
+              "const": "files_touched"
+            },
+            {
+              "type": "string",
+              "const": "metadata"
+            }
+          ]
+        },
+        "matched_in": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "content_text"
+            },
+            {
+              "type": "string",
+              "const": "tool_name"
+            },
+            {
+              "type": "string",
+              "const": "files_touched"
+            },
+            {
+              "type": "string",
+              "const": "metadata"
+            }
+          ]
+        },
+        "portal_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "session_id",
+        "incarnation_seq",
+        "turn_seq",
+        "role",
+        "harness_kind",
+        "project_id",
+        "user_id",
+        "tool_name",
+        "files_touched",
+        "occurred_at",
+        "snippet",
+        "match_field",
+        "matched_in",
+        "portal_path"
+      ],
+      "additionalProperties": false
+    },
+    "PortalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "PortalSearchSnippet": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "match_spans": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            ],
+            "items": false
+          }
+        }
+      },
+      "required": [
+        "text",
+        "match_spans"
+      ],
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

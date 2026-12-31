@@ -23,6 +23,6 @@ defmodule SymmetryControl.Text do
     end)
     |> elem(0)
     |> Enum.reverse()
-    |> IO.iodata_to_binary()
+    |> List.to_string()
   end
 end

@@ -71,7 +71,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
     result =
       Repo.transaction(fn ->
-        room = Command.lock_room!(workroom_id)
+        room = Fence.lock_room!(workroom_id)
         RoomAccess.authorize_room_member!(room, credential)
 
         if room.task_id do
@@ -325,8 +325,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
+          fence = Fence.lock_holder!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -344,7 +343,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
             {:replay, TurnReceipts.publish_response(receipt_row.publish_receipt)}
           else
-            Fence.verify_lease_window!(fence, :live)
+            Fence.require_live!(fence)
 
             if run.active_turn_id != turn_id do
               Repo.rollback(:turn_not_active)
@@ -364,12 +363,7 @@ defmodule SymmetryControl.Workrooms.Messages do
             receipt =
               cond do
                 trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   approval_events = Approvals.expire_for_run!(room, run.id)
                   final_seq = last_seq(approval_events, room.room_seq)
@@ -429,12 +423,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                       payload: notice_payload
                     })
 
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
                   final_seq = last_seq(approval_events, event["seq"])
@@ -463,12 +452,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
                   # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
                   # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
                   seq_after_notice = (notice && notice["seq"]) || event["seq"]
@@ -491,7 +475,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                   }
               end
 
-            TurnReceipts.close_published!(receipt_row, run.id, turn_id, request_digest, receipt)
+            TurnReceipts.close_published!(run.id, turn_id, request_digest, receipt)
             {:new, receipt}
           end
         end)
@@ -526,8 +510,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
+          fence = Fence.lock_holder!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -542,130 +525,108 @@ defmodule SymmetryControl.Workrooms.Messages do
 
             {:replay, TurnReceipts.hold_response(receipt_row.hold_receipt)}
           else
-            Fence.verify_lease_window!(fence, :live)
+            Fence.require_live!(fence)
             if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
 
-            existing = existing_held(run.id, turn_id)
+            # P1-04: First acceptance MUST be fenced to the live active turn so an arbitrary
+            # turn_id can never append a stale draft or clear a real active turn.
+            if run.active_turn_id != turn_id do
+              Repo.rollback(:turn_not_active)
+            end
 
-            if existing do
-              {:legacy_replay,
-               %{
-                 replayed: true,
-                 event: nil,
-                 seq: existing.event_seq,
-                 state: existing.state,
-                 reconcile_request_id: nil
-               }}
-            else
-              # P1-04: First acceptance MUST be fenced to the live active turn so an arbitrary
-              # turn_id can never append a stale draft or clear a real active turn.
-              if run.active_turn_id != turn_id do
-                Repo.rollback(:turn_not_active)
+            observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
+
+            event =
+              EventLog.append!(room, %{
+                kind: "held_draft",
+                author_kind: "agent",
+                author_agent_profile: request.target_agent_profile,
+                source_run_id: run.id,
+                source_turn_id: turn_id,
+                payload: %{
+                  "body" => body,
+                  "observed_room_seq" => run.observed_room_seq,
+                  "room_seq" => room.room_seq,
+                  "turn_id" => turn_id
+                }
+              })
+
+            root_id = request.root_request_id || request.id
+            attempt = reconcile_attempts(root_id)
+            missed_from = run.observed_room_seq + 1
+            missed_to = room.room_seq
+
+            missed_payload = %{
+              "from_seq" => missed_from,
+              "to_seq" => missed_to,
+              "held_event_seq" => event["seq"],
+              "diff_summary" => Params.get(attrs, :workspace_display)
+            }
+
+            {held_state, reconcile_request_id, attempt} =
+              if attempt < @max_reconcile_attempts do
+                attempt = attempt + 1
+
+                request_id =
+                  Admission.insert_request!(%{
+                    workroom_id: room.id,
+                    task_id: room.task_id,
+                    root_request_id: root_id,
+                    kind: "reconcile_draft",
+                    disposition: "wake",
+                    access_mode: "readonly",
+                    target_agent_profile: request.target_agent_profile,
+                    cause_event_seq: event["seq"],
+                    epoch_id: request.epoch_id,
+                    reconcile_attempt: attempt,
+                    seed_payload: missed_payload
+                  })
+
+                {"reconciling", request_id, attempt}
+              else
+                {"held_for_human", nil, attempt}
               end
 
-              observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
-
-              event =
-                EventLog.append!(room, %{
-                  kind: "held_draft",
-                  author_kind: "agent",
-                  author_agent_profile: request.target_agent_profile,
-                  source_run_id: run.id,
-                  source_turn_id: turn_id,
-                  payload: %{
-                    "body" => body,
-                    "observed_room_seq" => run.observed_room_seq,
-                    "room_seq" => room.room_seq,
-                    "turn_id" => turn_id
-                  }
-                })
-
-              root_id = request.root_request_id || request.id
-              attempt = reconcile_attempts(root_id)
-              missed_from = run.observed_room_seq + 1
-              missed_to = room.room_seq
-
-              missed_payload = %{
-                "from_seq" => missed_from,
-                "to_seq" => missed_to,
-                "held_event_seq" => event["seq"],
-                "diff_summary" => Params.get(attrs, :workspace_display)
-              }
-
-              {held_state, reconcile_request_id, attempt} =
-                if attempt < @max_reconcile_attempts do
-                  attempt = attempt + 1
-
-                  request_id =
-                    Admission.insert_request!(%{
-                      workroom_id: room.id,
-                      task_id: room.task_id,
-                      root_request_id: root_id,
-                      kind: "reconcile_draft",
-                      disposition: "wake",
-                      access_mode: "readonly",
-                      target_agent_profile: request.target_agent_profile,
-                      cause_event_seq: event["seq"],
-                      epoch_id: request.epoch_id,
-                      reconcile_attempt: attempt,
-                      seed_payload: missed_payload
-                    })
-
-                  {"reconciling", request_id, attempt}
-                else
-                  {"held_for_human", nil, attempt}
-                end
-
-              Repo.insert_all("held_drafts", [
-                %{
-                  workroom_id: Ecto.UUID.dump!(room.id),
-                  run_id: Ecto.UUID.dump!(run.id),
-                  turn_id: turn_id,
-                  source_room_seq: run.observed_room_seq,
-                  event_seq: event["seq"],
-                  root_request_id: UUID.dump(root_id),
-                  reconcile_attempt: attempt,
-                  state: held_state,
-                  missed_events: missed_payload,
-                  workspace_display: Params.get(attrs, :workspace_display)
-                }
-              ])
-
-              Runs.update!(run.id,
-                observed_room_seq: run.observed_room_seq,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session
-              )
-
-              # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
-              approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
-              StateVersion.bump!(room.id)
-
-              receipt = %{
-                event: event,
-                seq: event["seq"],
+            Repo.insert_all("held_drafts", [
+              %{
+                workroom_id: Ecto.UUID.dump!(room.id),
+                run_id: Ecto.UUID.dump!(run.id),
+                turn_id: turn_id,
+                source_room_seq: run.observed_room_seq,
+                event_seq: event["seq"],
+                root_request_id: UUID.dump(root_id),
+                reconcile_attempt: attempt,
                 state: held_state,
-                reconcile_request_id: reconcile_request_id,
-                attempt: attempt,
-                approval_events: approval_events,
-                room_id: room.id,
-                run_id: run.id,
-                turn_id: turn_id
+                missed_events: missed_payload,
+                workspace_display: Params.get(attrs, :workspace_display)
               }
+            ])
 
-              TurnReceipts.close_held!(receipt_row, run.id, turn_id, request_digest, receipt)
-              {:new, receipt}
-            end
+            Runs.close_turn!(run.id, turn_id, observed_session)
+
+            # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
+            approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+            StateVersion.bump!(room.id)
+
+            receipt = %{
+              event: event,
+              seq: event["seq"],
+              state: held_state,
+              reconcile_request_id: reconcile_request_id,
+              attempt: attempt,
+              approval_events: approval_events,
+              room_id: room.id,
+              run_id: run.id,
+              turn_id: turn_id
+            }
+
+            TurnReceipts.close_held!(run.id, turn_id, request_digest, receipt)
+            {:new, receipt}
           end
         end)
 
       case result do
         {:ok, {:replay, receipt}} ->
-          {:ok, receipt}
-
-        {:ok, {:legacy_replay, receipt}} ->
           {:ok, receipt}
 
         {:ok, {:new, receipt}} ->
@@ -946,15 +907,6 @@ defmodule SymmetryControl.Workrooms.Messages do
       nil -> nil
       row -> %{seq: row.seq, event: %{"id" => UUID.string(row.id), "payload" => row.payload}}
     end
-  end
-
-  defp existing_held(run_id, turn_id) do
-    Repo.one(
-      from(h in "held_drafts",
-        where: h.run_id == type(^UUID.cast!(run_id), :binary_id) and h.turn_id == ^turn_id,
-        select: %{event_seq: h.event_seq, state: h.state}
-      )
-    )
   end
 
   defp reconcile_attempts(root_request_id) do

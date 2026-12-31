@@ -19,14 +19,6 @@ func NewPollBudget(limit int64) *PollBudget {
 	return &PollBudget{limit: limit}
 }
 
-// Consumed reports how many bytes this poll already committed.
-func (b *PollBudget) Consumed() int64 {
-	if b == nil {
-		return 0
-	}
-	return b.consumed
-}
-
 // Started reports whether a page already consumed source bytes in this poll.
 func (b *PollBudget) Started() bool { return b != nil && b.consumed > 0 }
 

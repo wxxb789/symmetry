@@ -9,10 +9,10 @@ defmodule SymmetryControl.Gdd.Advance do
 
   import Ecto.Query
 
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
 
   @stage_order ~w(implement simplify review gates publish)
@@ -57,7 +57,7 @@ defmodule SymmetryControl.Gdd.Advance do
           nil
 
         room_bin ->
-          room = Command.lock_room!(UUID.string(room_bin))
+          room = Fence.lock_room!(UUID.string(room_bin))
           base_branch = Map.get(task, :gdd_base_branch) || "main"
           repo_meta = project_repository_metadata(task.project_id)
           consented_paths = latest_stage_consented_paths(task.id, task.mode_generation)

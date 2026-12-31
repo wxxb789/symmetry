@@ -54,7 +54,10 @@ export default defineConfig({
   worker: { format: "es" },
   test: {
     include: ["src/**/*.browser.test.tsx"],
-    testTimeout: 60_000,
+    testTimeout: 30_000,
+    // The default 1 s is too tight for a cold highlighter Worker when every file runs at once.
+    expect: { poll: { timeout: 10_000 } },
+    setupFiles: ["src/test-support/setup.ts", "src/test-support/setup.browser.ts"],
     browser: {
       enabled: true,
       headless: true,

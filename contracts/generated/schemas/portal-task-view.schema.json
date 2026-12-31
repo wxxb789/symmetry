@@ -9,7 +9,7 @@
     "reference": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 275
     },
     "number": {
       "type": "integer",
@@ -20,35 +20,52 @@
       "$ref": "uuid.schema.json"
     },
     "project_slug": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 64
+      "type": "string",
+      "maxLength": 255
     },
     "project_name": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 120
+      "type": "string",
+      "maxLength": 255
     },
     "title": {
       "type": "string",
-      "maxLength": 240
+      "maxLength": 255
     },
     "state": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "type": "string",
+          "const": "in_progress"
+        },
+        {
+          "type": "string",
+          "const": "in_review"
+        },
+        {
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "type": "string",
+          "const": "archived"
+        },
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "waiting_for_human_runner"
+        }
+      ]
     },
     "lock_version": {
       "type": "integer",
@@ -59,16 +76,7 @@
       "$ref": "execution-mode.schema.json"
     },
     "mode_generation": {
-      "anyOf": [
-        {
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "minimum": 1,
-      "maximum": 9007199254740991
+      "$ref": "#/$defs/PortalOrdinal"
     },
     "driver_user_id": {
       "anyOf": [
@@ -89,20 +97,10 @@
         {
           "type": "null"
         }
-      ],
-      "maxLength": 120
+      ]
     },
     "driver_revision": {
-      "anyOf": [
-        {
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "minimum": 1,
-      "maximum": 9007199254740991
+      "$ref": "#/$defs/PortalOrdinal"
     },
     "host_instance_id": {
       "anyOf": [
@@ -129,7 +127,7 @@
     "default_agent_profile": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 32
+      "maxLength": 255
     },
     "room_seq": {
       "type": "integer",
@@ -172,14 +170,31 @@
     "reference",
     "number",
     "project_id",
+    "project_slug",
+    "project_name",
     "title",
     "state",
     "lock_version",
     "execution_mode",
+    "mode_generation",
+    "driver_user_id",
+    "driver_name",
+    "driver_revision",
+    "host_instance_id",
+    "workroom_id",
     "default_agent_profile",
     "room_seq",
     "state_version",
-    "allowed_actions"
+    "allowed_actions",
+    "updated_at",
+    "inserted_at"
   ],
+  "$defs": {
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
   "additionalProperties": false
 }

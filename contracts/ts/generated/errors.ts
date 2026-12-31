@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = "2.2.0" as const;
+export const PROTOCOL_VERSION = "2.3.0" as const;
 export const PROTOCOL_VERSION_HEADER = "X-Symmetry-Protocol-Version";
 
 export const RETRY_DISPOSITIONS = ["never","after_refresh","backoff","reconcile"] as const;
@@ -85,7 +85,6 @@ export const ERROR_RETRY = {
   "producer_mismatch": "never",
   "project_mismatch": "never",
   "project_not_found": "never",
-  "protocol_retired": "never",
   "protocol_version_mismatch": "never",
   "provider_not_configured": "never",
   "recall_token_rejected": "never",

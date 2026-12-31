@@ -35,8 +35,6 @@ type jobObjectBasicAccountingInformation struct {
 	TotalTerminatedProcesses  uint32
 }
 
-var trees sync.Map
-
 // Tree is a process created inside a retained Job Object with KILL_ON_JOB_CLOSE.
 // The job handle stays open until Stop/Close proves ActiveProcesses == 0 so concurrent
 // Wait and Stop never race on handle closure or lose the descendant proof.
@@ -97,45 +95,48 @@ func StartTree(spec Spec) (*Tree, error) {
 		}
 	}
 
-	var startup windows.StartupInfo
-	startup.Cb = uint32(unsafe.Sizeof(startup))
+	var startup windows.StartupInfoEx
+	startup.Cb = uint32(unsafe.Sizeof(startup.StartupInfo))
 	inheritHandles := spec.Stdin != nil || spec.Stdout != nil || spec.Stderr != nil
-	var standardInput *os.File
+	var inherited []windows.Handle
+	// The inheritable duplicates exist only for this CreateProcess call.
+	closeInherited := func() {
+		for _, handle := range inherited {
+			_ = windows.CloseHandle(handle)
+		}
+		inherited = nil
+	}
+	defer closeInherited()
 	if inheritHandles {
-		stdinSource := spec.Stdin
-		if stdinSource == nil {
-			// STARTF_USESTDHANDLES requires three valid inheritable handles; a
-			// console-less daemon has no stdin, so it points at the null device.
-			standardInput, err = os.Open(os.DevNull)
-			if err != nil {
-				windows.CloseHandle(job)
-				return nil, fmt.Errorf("open null stdin: %w", err)
-			}
-			defer standardInput.Close()
-			stdinSource = standardInput
-		}
-		startup.Flags |= windows.STARTF_USESTDHANDLES
-		if stdInput, handleErr := inheritableHandle(stdinSource); handleErr != nil {
+		// STARTF_USESTDHANDLES requires three valid inheritable handles; a
+		// console-less daemon has none to fall back on, so every stream the
+		// caller left nil points at the null device.
+		null, openErr := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		if openErr != nil {
 			windows.CloseHandle(job)
-			return nil, handleErr
-		} else {
-			startup.StdInput = stdInput
+			return nil, fmt.Errorf("open null device: %w", openErr)
 		}
-		if spec.Stdout != nil {
-			handle, handleErr := inheritableHandle(spec.Stdout)
+		defer null.Close()
+		startup.Flags |= windows.STARTF_USESTDHANDLES
+		for _, stream := range []struct {
+			file   *os.File
+			target *windows.Handle
+		}{
+			{spec.Stdin, &startup.StdInput},
+			{spec.Stdout, &startup.StdOutput},
+			{spec.Stderr, &startup.StdErr},
+		} {
+			file := stream.file
+			if file == nil {
+				file = null
+			}
+			handle, handleErr := inheritableHandle(file)
 			if handleErr != nil {
 				windows.CloseHandle(job)
 				return nil, handleErr
 			}
-			startup.StdOutput = handle
-		}
-		if spec.Stderr != nil {
-			handle, handleErr := inheritableHandle(spec.Stderr)
-			if handleErr != nil {
-				windows.CloseHandle(job)
-				return nil, handleErr
-			}
-			startup.StdErr = handle
+			inherited = append(inherited, handle)
+			*stream.target = handle
 		}
 	}
 
@@ -155,6 +156,29 @@ func StartTree(spec Spec) (*Tree, error) {
 	// corresponding creation flag is present.
 	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_UNICODE_ENVIRONMENT)
 
+	// Name exactly the handles this child inherits. Without the list it would
+	// also receive the pipes of every concurrently starting tree and keep their
+	// streams open after those trees are gone.
+	if inheritHandles {
+		attributes, attributeErr := windows.NewProcThreadAttributeList(1)
+		if attributeErr != nil {
+			windows.CloseHandle(job)
+			return nil, fmt.Errorf("create process attribute list: %w", attributeErr)
+		}
+		defer attributes.Delete()
+		if attributeErr := attributes.Update(
+			windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+			unsafe.Pointer(&inherited[0]),
+			uintptr(len(inherited))*unsafe.Sizeof(inherited[0]),
+		); attributeErr != nil {
+			windows.CloseHandle(job)
+			return nil, fmt.Errorf("restrict inherited handles: %w", attributeErr)
+		}
+		startup.ProcThreadAttributeList = attributes.List()
+		startup.Cb = uint32(unsafe.Sizeof(startup))
+		flags |= windows.EXTENDED_STARTUPINFO_PRESENT
+	}
+
 	if err := windows.CreateProcess(
 		nil,
 		commandLine,
@@ -164,12 +188,14 @@ func StartTree(spec Spec) (*Tree, error) {
 		flags,
 		environment,
 		directory,
-		&startup,
+		&startup.StartupInfo,
 		&processInfo,
 	); err != nil {
 		windows.CloseHandle(job)
 		return nil, fmt.Errorf("create process: %w", err)
 	}
+	// Closed before the child resumes so end-of-file is never held by the parent.
+	closeInherited()
 
 	if spec.StartContext != nil && spec.StartContext.Err() != nil {
 		_ = windows.TerminateProcess(processInfo.Process, 1)
@@ -226,7 +252,6 @@ func StartTree(spec Spec) (*Tree, error) {
 		close(tree.done)
 	}()
 
-	trees.Store(tree.pid, tree)
 	return tree, nil
 }
 
@@ -336,20 +361,6 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 	t.releaseLocked()
 	t.mu.Unlock()
 	return nil
-}
-
-// Stop terminates the tree rooted at pid. A root that was not created through StartTree
-// cannot prove descendant termination, so it fails closed.
-func Stop(ctx context.Context, pid int, grace time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-
-	value, found := trees.Load(pid)
-	if !found {
-		return fmt.Errorf("%w: pid %d", ErrUnmanagedProcess, pid)
-	}
-	return value.(*Tree).Stop(ctx, grace)
 }
 
 func queryActiveProcesses(job windows.Handle) (uint32, error) {
@@ -491,7 +502,6 @@ func (t *Tree) releaseLocked() {
 		return
 	}
 	t.closed = true
-	trees.Delete(t.pid)
 	if t.job != 0 {
 		_ = windows.CloseHandle(t.job)
 		t.job = 0
@@ -528,14 +538,16 @@ func buildCommandLine(spec Spec) string {
 	return line
 }
 
-// inheritableHandle marks one stdio handle inheritable so CreateProcess can
-// pass it to the child, and returns it as a Windows handle.
+// inheritableHandle returns an inheritable duplicate of one stdio file, leaving
+// the caller's handle private to this process.
 func inheritableHandle(file *os.File) (windows.Handle, error) {
-	handle := windows.Handle(file.Fd())
-	if err := windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+	self := windows.CurrentProcess()
+	var duplicate windows.Handle
+	err := windows.DuplicateHandle(self, windows.Handle(file.Fd()), self, &duplicate, 0, true, windows.DUPLICATE_SAME_ACCESS)
+	if err != nil {
 		return 0, fmt.Errorf("make stdio handle inheritable: %w", err)
 	}
-	return handle, nil
+	return duplicate, nil
 }
 
 // environmentBlock renders a sorted UTF-16 environment block for CreateProcess.

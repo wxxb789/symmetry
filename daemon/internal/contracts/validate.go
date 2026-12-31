@@ -138,37 +138,3 @@ func (v *Validator) Validate(schemaName string, value any) error {
 func (v *Validator) Count() int {
 	return len(v.schemas)
 }
-
-// EmbeddedSchema returns one embedded schema document.
-func EmbeddedSchema(name string) ([]byte, error) {
-	return schemaFiles.ReadFile("schemas/" + name + ".schema.json")
-}
-
-// EmbeddedSchemaNames lists every embedded schema name.
-func EmbeddedSchemaNames() ([]string, error) {
-	names, err := fs.Glob(schemaFiles, "schemas/*.schema.json")
-	if err != nil {
-		return nil, err
-	}
-	sort.Strings(names)
-	var result []string
-	for _, name := range names {
-		result = append(result, schemaName(name))
-	}
-	return result, nil
-}
-
-// SchemaDialect returns the declared JSON Schema dialect.
-func SchemaDialect(name string) (string, error) {
-	raw, err := EmbeddedSchema(name)
-	if err != nil {
-		return "", err
-	}
-	var document struct {
-		Schema string `json:"$schema"`
-	}
-	if err := json.Unmarshal(raw, &document); err != nil {
-		return "", err
-	}
-	return document.Schema, nil
-}

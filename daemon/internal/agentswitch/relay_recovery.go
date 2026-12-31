@@ -41,25 +41,11 @@ type RelayRecoveryJournalStore interface {
 	DeleteRelayRecoveryJournal(ctx context.Context, transferID string) error
 }
 
-var saveRelayRecoveryJournalHook func(transferID string, journal RelayRecoveryJournal) error
-
-// SetSaveRelayRecoveryJournalHookForTest installs an optional hook around journal writes for unit tests.
-func SetSaveRelayRecoveryJournalHookForTest(fn func(transferID string, journal RelayRecoveryJournal) error) func() {
-	prev := saveRelayRecoveryJournalHook
-	saveRelayRecoveryJournalHook = fn
-	return func() { saveRelayRecoveryJournalHook = prev }
-}
-
 // SaveRelayRecoveryJournal durably records the pre-mutation state of one destination import
 // BEFORE any file is touched. A nil store disables journaling for the non-recoverable import.
 func SaveRelayRecoveryJournal(ctx context.Context, store RelayRecoveryJournalStore, journal RelayRecoveryJournal) error {
 	if store == nil || journal.TransferID == "" {
 		return nil
-	}
-	if saveRelayRecoveryJournalHook != nil {
-		if err := saveRelayRecoveryJournalHook(journal.TransferID, journal); err != nil {
-			return err
-		}
 	}
 	raw, err := json.Marshal(journal)
 	if err != nil {

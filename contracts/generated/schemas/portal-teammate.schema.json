@@ -7,8 +7,7 @@
       "$ref": "uuid.schema.json"
     },
     "display_name": {
-      "type": "string",
-      "maxLength": 120
+      "type": "string"
     },
     "email": {
       "anyOf": [
@@ -18,13 +17,13 @@
         {
           "type": "null"
         }
-      ],
-      "maxLength": 256
+      ]
     }
   },
   "required": [
     "id",
-    "display_name"
+    "display_name",
+    "email"
   ],
   "additionalProperties": false
 }

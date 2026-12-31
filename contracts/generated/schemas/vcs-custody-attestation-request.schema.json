@@ -18,49 +18,10 @@
     "principal": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 256
+      "maxLength": 255
     },
     "credential_fingerprint": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "isolated_vcs_provider": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "github"
-        },
-        {
-          "type": "string",
-          "const": "azure_devops"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "isolated_vcs_principal": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 256
-    },
-    "isolated_vcs_credential_fingerprint": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "maxLength": 256
+      "$ref": "sha256-hex.schema.json"
     },
     "isolated_vcs_custody_verified": {
       "type": "boolean"
@@ -69,8 +30,7 @@
   "required": [
     "provider",
     "principal",
-    "credential_fingerprint",
-    "isolated_vcs_provider"
+    "credential_fingerprint"
   ],
   "additionalProperties": false
 }

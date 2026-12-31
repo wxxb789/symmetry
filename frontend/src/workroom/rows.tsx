@@ -3,7 +3,7 @@ import { createEffect, createSignal, For, Match, Show, Switch, untrack } from "s
 import { Blocks, Markdown } from "../lib/safe-markdown.tsx";
 import { createStreamingBlocks } from "./streaming-markdown.ts";
 import type { RowModel } from "../lib/workroom-store.ts";
-import type { RoomEvent } from "../lib/wire-schemas.ts";
+import type { RoomEvent } from "../lib/contract.ts";
 import { harnessLabel } from "../lib/protocol.ts";
 
 import { extractFidelityReceipt, type SwitchReceiptPayload } from "../lib/switch-receipt.ts";

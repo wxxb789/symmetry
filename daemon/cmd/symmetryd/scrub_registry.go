@@ -108,16 +108,6 @@ func (r *scrubRegistry) ActiveValues() []string {
 	return values
 }
 
-// Purge drops every registered value.
-func (r *scrubRegistry) Purge() {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.entries = map[string]*scrubEntry{}
-}
-
 func (r *scrubRegistry) activeRunsLocked() (map[string]struct{}, bool) {
 	if r.activeRunIDs == nil {
 		return nil, true

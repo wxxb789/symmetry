@@ -7,7 +7,7 @@ behavior: do not follow the stale line, and do not work around the conflict sile
 record the exact conflict and the smallest correction the runbook needs (root
 `AGENTS.md`, *Non-negotiable boundaries*) and fix or delete the stale instruction.
 
-These documents are not contracts. The wire contract is `contracts/v2/`, the fixed
+These documents are not contracts. The wire contract is `contracts/spec/*.tsp`, the fixed
 architecture is [`../design/README.md`](../design/README.md), goal contracts are
 [`../goals/`](../goals/README.md), dated evidence records are
 [`../evidence/`](../evidence/), and the required checks live under *Risk Routing* in
@@ -16,7 +16,7 @@ architecture is [`../design/README.md`](../design/README.md), goal contracts are
 ## Operate
 
 - [Production deployment](deployment.md) — Entra App Registration, TLS edge,
-  `compose.production.yaml`, migration, health checks, upgrades and Cloak key rotation.
+  `compose.production.yaml`, migration, health checks, new releases and Cloak key rotation.
 - [Kubernetes (Helm)](kubernetes.md) — AKS, EKS, GKE and ACK installs, external Secrets,
   migration Job, probes, clustering, and Traefik/BYO Ingress.
 - [symmetryd onboarding](symmetryd-onboarding.md) — release archive verification,
@@ -29,17 +29,7 @@ architecture is [`../design/README.md`](../design/README.md), goal contracts are
   images (or boots `SYMMETRY_CONTROL_IMAGE` / `SYMMETRY_DAEMON_IMAGE` with
   `SYMMETRY_SMOKE_SKIP_BUILD=1`), runs the solo supervisor Go tests, the solo lifecycle
   smoke (one volume, `/healthz` version from `control/mix.exs`, `/portal` asset MIME types,
-  `410 protocol_retired`, loopback-only PostgreSQL, restart/recreate persistence and
+  loopback-only PostgreSQL, restart/recreate persistence and
   fail-closed crash exits), migrates a fresh PostgreSQL 18 database, and asserts the
   production auth surface.
 - [`../design/quality.md`](../design/quality.md) — required checks per risk surface.
-
-## History
-
-The v1 operator runbooks (control plane/daemon, portal, connections, chat and
-supervisory control, process stop, OpenCode peer ownership, and the goal session-receipt
-E2E) were moved verbatim to
-[`../v1-runbooks/`](../v1-runbooks/README.md) when v2 retired the v1 protocol, the React
-portal and the server-side provider broker. They are provenance records, not current
-instructions. A retired protocol record remains at
-[`../protocol-v1.md`](../protocol-v1.md).

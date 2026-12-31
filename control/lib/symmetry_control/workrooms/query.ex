@@ -13,12 +13,13 @@ defmodule SymmetryControl.Workrooms.Query do
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @window_limit 500
   @snapshot_events 100
@@ -363,7 +364,7 @@ defmodule SymmetryControl.Workrooms.Query do
         on: e.id == r.execution_request_id,
         where:
           e.workroom_id == type(^UUID.cast!(room.id), :binary_id) and
-            r.state in ["claimed", "running", "stopping"] and r.access_mode == "writer" and
+            r.state in ^Run.active_states() and r.access_mode == "writer" and
             not is_nil(r.active_turn_id),
         order_by: [desc: r.inserted_at],
         limit: 1,
@@ -436,7 +437,6 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp driver(nil), do: nil
-  defp driver(%{driver_user_id: nil}), do: nil
 
   defp driver(task) do
     %{
@@ -455,7 +455,7 @@ defmodule SymmetryControl.Workrooms.Query do
   defp worktree_claim(task) do
     task.host_instance_id
     |> UUID.string()
-    |> WriterLock.fetch(task.worktree_id)
+    |> Occupancy.owner(task.worktree_id)
     |> case do
       nil ->
         nil
@@ -539,7 +539,7 @@ defmodule SymmetryControl.Workrooms.Query do
       on: e.id == r.execution_request_id,
       where:
         e.workroom_id == type(^UUID.cast!(workroom_id), :binary_id) and
-          r.state in ["claimed", "running", "stopping"],
+          r.state in ^Run.active_states(),
       order_by: [asc: r.inserted_at],
       limit: 32,
       select: %{

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   alias SymmetryControl.Clock
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.TurnReceipts
@@ -348,7 +349,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
       on: e.id == r.execution_request_id,
       where:
         e.workroom_id == type(^uuid, :binary_id) and
-          r.state in ["claimed", "running", "stopping"] and not is_nil(r.active_turn_id),
+          r.state in ^Run.active_states() and not is_nil(r.active_turn_id),
       order_by: [asc: r.inserted_at],
       select: %{run_id: r.id, turn_id: r.active_turn_id}
     )

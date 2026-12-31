@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -181,13 +182,6 @@ func (s *workroomTimelineSink) Chunk(_ context.Context, runID, turnID string, _ 
 	s.chunks[key] = append(s.chunks[key], text)
 }
 
-// BufferedChunks returns a snapshot copy of currently buffered tentative chunks for `(runID, turnID)`.
-func (s *workroomTimelineSink) BufferedChunks(runID, turnID string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.chunks[runID+":"+turnID]...)
-}
-
 // OwnsLiveRun reports whether THIS process currently owns an active supervised session for runID (P1-01).
 func (s *workroomTimelineSink) OwnsLiveRun(runID string) bool {
 	s.mu.Lock()
@@ -336,7 +330,7 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		s.mu.Lock()
 		consumer.aborted = true
 		s.mu.Unlock()
-		if err := tree.Stop(ctx, launchStopGrace); err != nil {
+		if err := tree.Stop(ctx, supervise.DefaultStopGrace); err != nil {
 			return "", fmt.Errorf("terminate supervised process tree for run %s: %w", cmd.RunID, err)
 		}
 		s.mu.Lock()

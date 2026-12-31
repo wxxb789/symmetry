@@ -528,16 +528,6 @@ func (c *Client) AdmitWorkroomRequestBody(ctx context.Context, instanceToken, wo
 	return &admitted, nil
 }
 
-// StartTurnWithReceipt submits `POST /api/v2/runs/:run_id/turns` and returns Control's
-// authoritative turn-start receipt including the committed canonical seed cut.
-func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID string, req StartTurnRequest) (*StartTurnReceipt, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	return c.StartTurnBodyWithReceipt(ctx, runToken, runID, body)
-}
-
 // StartTurnBodyWithReceipt submits the exact journaled StartTurn body and validates
 // the committed receipt identity against the request's turn identity.
 func (c *Client) StartTurnBodyWithReceipt(ctx context.Context, runToken, runID string, body []byte) (*StartTurnReceipt, error) {

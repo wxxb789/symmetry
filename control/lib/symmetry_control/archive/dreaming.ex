@@ -491,10 +491,6 @@ defmodule SymmetryControl.Archive.Dreaming do
     end
   end
 
-  @doc "Backwards-compatible alias for `admit_dispatch_egress/4`."
-  @spec verify_dispatch_egress(binary(), binary(), String.t()) :: :ok | {:error, atom()}
-  def verify_dispatch_egress(claim_id, attempt_id, owner), do: admit_dispatch_egress(claim_id, attempt_id, owner, [])
-
   @doc """
   Deterministic worst-case provider spend ceiling in microUSD for a prompt of
   `prompt_bytes` with `max_output_tokens`, using configured worst-case model rates.

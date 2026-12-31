@@ -73,7 +73,7 @@ manual `metadata.uid` reference — can then reject the new identity; pre-provis
 ServiceAccount and set `serviceAccount.create: false` for those clusters.
 
 Large migrations can outlast Helm's default five-minute wait; pass `--timeout 10m` (or
-longer) so the pre-upgrade Job is not abandoned mid-schema change.
+longer) so the migration Job is not abandoned while it creates the schema.
 
 Probes:
 
@@ -82,10 +82,9 @@ Probes:
 - `readinessProbe` → `GET /healthz/ready`: issues `SELECT 1` against PostgreSQL 18 with a
   2s timeout. It fails closed with `503 {"status":"unavailable",...}` when the database is
   unreachable, so the pod leaves the Service endpoints.
-- `GET /healthz` is unchanged (`{"status":"ok","version":"..."}`) for Compose and existing
-  monitors.
+- `GET /healthz` returns `{"status":"ok","version":"..."}` for Compose and monitors.
 
-Run the migration separately for a break-glass upgrade:
+Run the migration separately as a break-glass step:
 
 ```sh
 helm template symmetry deploy/helm/symmetry --show-only templates/migration-job.yaml \
@@ -225,7 +224,8 @@ the metric would stay permanently unknown.
 ## Operations
 
 - **Image updates:** bump `image.tag` (or the chart version) and run `helm upgrade`;
-  the migration Job runs first.
+  the migration Job runs first. Until 1.0 a release with a changed schema baseline needs a
+  new, empty database ([ADR-0006](../adr/0006-pre-1-0-no-compatibility.md)).
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

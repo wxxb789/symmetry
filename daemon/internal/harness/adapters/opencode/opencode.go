@@ -1,8 +1,4 @@
 // Package opencode adapts the OpenCode CLI (`opencode`).
-//
-// Start launches OpenCode's headless JSONL turn surface (`opencode run
-// --format json`). The loopback HTTP+SSE server transport remains a separate
-// driver outside this adapter and is not silently substituted.
 package opencode
 
 import (
@@ -23,7 +19,6 @@ func spec() harness.Spec {
 		HarnessKind: harness.Opencode,
 		Binary:      "opencode",
 		ListArgs:    []string{"models"},
-		Transport:   &harness.StdioConfig{Args: []string{"run", "--format", "json"}},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

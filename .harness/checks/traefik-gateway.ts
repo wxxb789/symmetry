@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assertCspPinsFrontend, assertServedCspHashes, cspDirective, inlineScriptHashes } from "../lib/csp.ts";
-import { dockerProblem } from "../lib/docker.ts";
 import { tail } from "../lib/process.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
 import {
@@ -458,9 +457,9 @@ async function renderEdgeConfigs(
 
 export async function runTlsModeLoad(context: HarnessContext): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-modes-"));
-  const certificates = mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
   const loaded: string[] = [];
   try {
+    const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
     for (const mode of TLS_MODES) {
       const host = mode === "tailscale" ? TAILSCALE_HOST : SMOKE_HOST;
       const rendered = await renderEdgeConfigs(context, mode, {
@@ -677,9 +676,8 @@ const checks: Check[] = [
     id: "containers.traefik-compose",
     title: "Traefik edge Compose matrix across TLS modes, bundled PG 18 and BYO proxy",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       return { status: "PASS", detail: await runComposeMatrix(context) };
     },
   },
@@ -687,9 +685,8 @@ const checks: Check[] = [
     id: "containers.traefik-tls-modes",
     title: "all four Traefik TLS modes load the real configs, attempt PHX_HOST issuance and enforce acme.json 0600",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       return { status: "PASS", detail: await runTlsModeLoad(context) };
     },
   },
@@ -697,9 +694,8 @@ const checks: Check[] = [
     id: "containers.traefik-edge",
     title: "Traefik v3 custom-cert edge: TLS, redirects, exact CSP, WebSocket upgrade, webhook trust",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       const hashes = inlineScriptHashes(readFileSync(path.join(context.root, "frontend", "index.html"), "utf8"));
       return { status: "PASS", detail: await runTraefikEdgeSmoke(context, context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci", hashes) };
     },
@@ -708,9 +704,8 @@ const checks: Check[] = [
     id: "containers.byo-proxy",
     title: "BYO reverse-proxy opt-out: no Traefik, loopback control, trusted-proxy webhook contract",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       return { status: "PASS", detail: await runByoProxySmoke(context, context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci") };
     },
   },

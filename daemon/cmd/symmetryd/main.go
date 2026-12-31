@@ -21,8 +21,9 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/localipc"
-	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/resident"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
@@ -130,7 +131,19 @@ func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return writeResidentStatus(ctx, loaded.StatePath, stdout)
+	if err := writeResidentStatus(ctx, loaded.StatePath, stdout); err != nil {
+		return err
+	}
+	stranded, err := execution.StrandedWriters(ctx, store)
+	if err != nil {
+		return err
+	}
+	for _, writer := range stranded {
+		if _, err := fmt.Fprintln(stdout, writer); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeResidentStatus reports whether a resident daemon owns this state
@@ -342,52 +355,41 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	recoverBoundary := egress.New(scrubber.NewRegistry())
-	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
-		scrubbed, _, err := recoverBoundary.StructuredPayload(raw)
-		return scrubbed, err
-	})
 	recoverRT := &daemonRuntime{
 		store:      store,
 		client:     client,
 		enrollment: enrollment,
 		boundary:   recoverBoundary,
 	}
+	store.SetOutboxScrubber(recoverRT.scrubStructured)
 
-	runner := &replay.Runner{
-		Store:                store,
-		Secrets:              secrets.Default(),
-		Client:               client,
-		OnEffectDisposition:  settleGddEffectForRunner(recoverRT),
-		OnEffectAcknowledged: completeGddSettlementAfterAck(recoverRT),
-		OnReceiptAccepted:    settleSwitchStopProofReleaseForRunner(recoverRT),
-		Out:                  stdout,
+	var report outbox.Report
+	token, outboxErr := enrollmentToken(ctx, enrollment)
+	if outboxErr == nil {
+		recoverRT.token = token
+		receipts := recoverRT.outbox()
+		receipts.Out = stdout
+		report, outboxErr = receipts.Drain(ctx, outbox.HaltOnFailure)
 	}
-	result, outboxErr := runner.Run(ctx)
 	var writeErr error
-	if outboxErr == nil || result.CheckpointBusy {
+	if outboxErr == nil || report.CheckpointBusy {
 		_, writeErr = fmt.Fprintf(
 			stdout,
 			"recovered %d effect(s): %d replayed, %d still pending\n",
-			result.Acknowledged,
-			result.Replayed,
-			result.Pending,
+			report.Acknowledged,
+			report.Replayed,
+			report.Pending,
 		)
 	}
 
-	// Always run local stopped run-env cleanup and worktree-release replay even
-	// when generic outbox replay returns an error.
-	// Verify enrollment scope non-destructively first so recover never silently
-	// deletes pending worktree_releases / local_worktree_locks on an unscoped or
-	// mismatched enrollment row.
-	if scopeErr := store.VerifyAndBindEnrollmentScope(ctx, enrollment.Scope()); scopeErr != nil {
-		return errors.Join(outboxErr, writeErr, scopeErr)
-	}
+	// Always replay worktree releases, even when generic outbox replay returns
+	// an error.
 	runtime, runtimeErr := openRuntimeAt(ctx, loaded.StatePath)
 	if runtimeErr != nil {
 		return errors.Join(outboxErr, writeErr, runtimeErr)
 	}
 	defer runtime.close()
-	released, releaseErr := replayWorktreeReleases(ctx, runtime, stdout)
+	released, releaseErr := runtime.execution().ReplayReleases(ctx, stdout, 0)
 	if released > 0 {
 		if _, relWriteErr := fmt.Fprintf(stdout, "replayed %d worktree release(s)\n", released); relWriteErr != nil {
 			return errors.Join(outboxErr, writeErr, releaseErr, relWriteErr)

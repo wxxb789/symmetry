@@ -8,28 +8,36 @@
     },
     "instances": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalFleetInstance"
+      },
       "maxItems": 500
     },
     "merge_proposals": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalMergeProposal"
+      },
       "maxItems": 500
     },
     "pending_approvals": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalBundleArtifact"
+      },
       "maxItems": 500
     },
     "revisions": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalBundleRevision"
+      },
       "maxItems": 500
     },
     "current_bundle": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RecordUnknown"
+          "$ref": "#/$defs/PortalBundleRevision"
         },
         {
           "type": "null"
@@ -43,13 +51,750 @@
     "instances",
     "merge_proposals",
     "pending_approvals",
-    "revisions"
+    "revisions",
+    "current_bundle"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "PortalFleetInstance": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "instance_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "owner_user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "member_name": {
+          "type": "string"
+        },
+        "instance_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "member"
+            },
+            {
+              "type": "string",
+              "const": "automation"
+            }
+          ]
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "presence_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "online"
+            },
+            {
+              "type": "string",
+              "const": "disconnected"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ]
+        },
+        "bundle_revision_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "bundle_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalOrdinal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "$ref": "sha256-hex.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "drift_count": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "drift": {
+          "$ref": "#/$defs/PortalFleetDrift"
+        },
+        "provenance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatProvenance"
+          },
+          "maxItems": 128
+        },
+        "harnesses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatHarnessReport"
+          },
+          "maxItems": 16
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "instance_id",
+        "owner_user_id",
+        "member_name",
+        "instance_kind",
+        "hostname",
+        "os",
+        "arch",
+        "status",
+        "online",
+        "presence_state",
+        "bundle_revision_id",
+        "bundle_revision",
+        "manifest_sha256",
+        "drift_count",
+        "drift",
+        "provenance",
+        "harnesses",
+        "reported_at"
+      ],
+      "additionalProperties": false
+    },
+    "PortalMergeProposal": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "instance_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "owner_user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "artifact_id": {
+          "type": "string"
+        },
+        "target_path": {
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "pending"
+            },
+            {
+              "type": "string",
+              "const": "consented"
+            },
+            {
+              "type": "string",
+              "const": "applied"
+            }
+          ]
+        },
+        "preview_sha256": {
+          "$ref": "#/$defs/PortalOptionalSha256"
+        },
+        "unified_diff": {
+          "type": "string"
+        },
+        "base_content_sha256": {
+          "$ref": "#/$defs/PortalOptionalSha256"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "proposal_id",
+        "instance_id",
+        "hostname",
+        "owner_user_id",
+        "artifact_id",
+        "target_path",
+        "state",
+        "preview_sha256",
+        "unified_diff",
+        "base_content_sha256",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "PortalBundleArtifact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "skill"
+            },
+            {
+              "type": "string",
+              "const": "rule"
+            },
+            {
+              "type": "string",
+              "const": "mcp_server"
+            },
+            {
+              "type": "string",
+              "const": "profile"
+            }
+          ]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "target_path": {
+          "type": "string"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/PortalOptionalSha256"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "approval_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "approved"
+            },
+            {
+              "type": "string",
+              "const": "pending"
+            },
+            {
+              "type": "string",
+              "const": "not_required"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "scope",
+        "target_path",
+        "content_sha256",
+        "executable",
+        "approved",
+        "approval_state"
+      ],
+      "additionalProperties": false
+    },
+    "PortalBundleRevision": {
+      "type": "object",
+      "properties": {
+        "revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "revision": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "manifest_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "git_commit_oid": {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executable_change": {
+          "type": "boolean"
+        },
+        "approved_by_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "inserted_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortalBundleArtifact"
+          },
+          "maxItems": 500
+        }
+      },
+      "required": [
+        "revision_id",
+        "revision",
+        "manifest_sha256",
+        "git_commit_oid",
+        "origin",
+        "note",
+        "executable_change",
+        "approved_by_name",
+        "approved_at",
+        "inserted_at"
+      ],
+      "additionalProperties": false
+    },
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "PortalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "PortalFleetDrift": {
+      "type": "object",
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "untracked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "pending_approval": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "merge_required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        }
+      },
+      "description": "The template for adding optional properties.",
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatProvenance": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "skill"
+            },
+            {
+              "type": "string",
+              "const": "rule"
+            },
+            {
+              "type": "string",
+              "const": "mcp_server"
+            },
+            {
+              "type": "string",
+              "const": "profile"
+            }
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "target_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "bundle_revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "content_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "received_at": {
+          "$ref": "timestamp-nano.schema.json"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "scope",
+        "target_path",
+        "bundle_revision_id",
+        "content_sha256",
+        "received_at",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReport": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "harness-kind.schema.json"
+        },
+        "executable": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "executable_probe"
+            },
+            {
+              "type": "string",
+              "const": "unparsed"
+            }
+          ]
+        },
+        "capabilities": {
+          "$ref": "#/$defs/WorktreeHeartbeatCapabilities"
+        },
+        "declared_capabilities": {
+          "$ref": "#/$defs/WorktreeHeartbeatCapabilities"
+        },
+        "verified": {
+          "$ref": "#/$defs/WorktreeHeartbeatHarnessReportVerifiedValue"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatHarnessReportModelsItemValue"
+          },
+          "maxItems": 64
+        },
+        "model_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "listed"
+            },
+            {
+              "type": "string",
+              "const": "not_advertised"
+            },
+            {
+              "type": "string",
+              "const": "failed"
+            }
+          ]
+        },
+        "probe_errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatHarnessReportProbeErrorsItemValue"
+          },
+          "maxItems": 8
+        },
+        "probed_at": {
+          "$ref": "timestamp-nano.schema.json"
+        },
+        "probe_timed_out": {
+          "type": "boolean"
+        },
+        "output_overflow": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "installed",
+        "version_source",
+        "capabilities",
+        "declared_capabilities",
+        "verified",
+        "models",
+        "model_source",
+        "probed_at",
+        "probe_timed_out",
+        "output_overflow"
+      ],
+      "additionalProperties": false
+    },
+    "PortalOptionalSha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64}|)$"
+    },
+    "WorktreeHeartbeatCapabilities": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "boolean"
+        },
+        "stream_events": {
+          "type": "boolean"
+        },
+        "cancel": {
+          "type": "boolean"
+        },
+        "steer_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "native_mid_turn"
+            },
+            {
+              "type": "string",
+              "const": "next_turn"
+            },
+            {
+              "type": "string",
+              "const": "unsupported"
+            }
+          ]
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "readonly_enforcement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "os_sandbox"
+            },
+            {
+              "type": "string",
+              "const": "tool_flag_only"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ]
+        },
+        "local_ccc_target": {
+          "type": "boolean"
+        },
+        "approval_bridge": {
+          "type": "boolean"
+        },
+        "usage_reporting": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "exact"
+            },
+            {
+              "type": "string",
+              "const": "tokens_only"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "stream_events",
+        "cancel",
+        "steer_mode",
+        "resume",
+        "readonly_enforcement",
+        "local_ccc_target",
+        "approval_bridge",
+        "usage_reporting"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportVerifiedValue": {
+      "type": "object",
+      "properties": {
+        "executable_resolved": {
+          "type": "boolean"
+        },
+        "version_responded": {
+          "type": "boolean"
+        },
+        "local_ccc_resolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "executable_resolved",
+        "version_responded",
+        "local_ccc_resolved"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportModelsItemValue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportProbeErrorsItemValue": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "stage",
+        "code"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

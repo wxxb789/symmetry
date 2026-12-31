@@ -11,12 +11,13 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Gdd
   alias SymmetryControl.Params
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
@@ -45,7 +46,7 @@ defmodule SymmetryControl.Workrooms.Driver do
           credential,
           "take_driver",
           cmd_attrs,
-          fn ctx -> authorize_task_member!(ctx.task, credential) end,
+          fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
           fn ctx -> apply_take_driver(ctx.task, ctx.room, credential, expected_user, expected_revision) end
         )
         |> case do
@@ -128,7 +129,7 @@ defmodule SymmetryControl.Workrooms.Driver do
           credential,
           "pause_take_over",
           cmd_attrs,
-          fn ctx -> authorize_task_member!(ctx.task, credential) end,
+          fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
           fn ctx -> apply_pause_take_over(ctx.task, ctx.room, credential, expected_driver, expected_mode) end,
           lock_worktree_scope: true
         )
@@ -170,7 +171,7 @@ defmodule SymmetryControl.Workrooms.Driver do
               on: e.id == r.execution_request_id,
               where:
                 e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
-                  r.state in ["claimed", "running", "stopping"],
+                  r.state in ^Run.active_states(),
               order_by: [desc: r.inserted_at],
               select: r.id
             )
@@ -216,21 +217,14 @@ defmodule SymmetryControl.Workrooms.Driver do
             }
           })
 
-        commands =
-          Enum.map(run_ids, fn run_id ->
-            Repo.update_all(
-              from(r in "runs", where: r.id == ^run_id and r.state in ["claimed", "running"]),
-              set: [state: "stopping", updated_at: Clock.now()]
-            )
-
-            Command.insert_run_command!(UUID.string(run_id), "abort", payload: %{"reason" => "pause_take_over"})
+        {stops, _room} =
+          Enum.map_reduce(run_ids, %{room | room_seq: event["seq"]}, fn run_id, stop_room ->
+            stop = RunEnd.request_stop!(UUID.string(run_id), stop_room, %{"reason" => "pause_take_over"})
+            {stop, stop.room}
           end)
 
-        {approval_events, _seq} =
-          Enum.map_reduce(run_ids, event["seq"], fn run_id, seq ->
-            events = Approvals.expire_for_run!(%{room | room_seq: seq}, UUID.string(run_id))
-            {events, last_event_seq(events, seq)}
-          end)
+        commands = Enum.map(stops, & &1.command)
+        approval_events = Enum.flat_map(stops, & &1.approval_events)
 
         compact_fenced = compact_fenced_effects(fenced_effects)
         pausing? = not Predicates.pause_satisfied?(task.id)
@@ -246,27 +240,12 @@ defmodule SymmetryControl.Workrooms.Driver do
         }
 
         notifications =
-          [{:event, event}, {:events, List.flatten(approval_events)}] ++
+          [{:event, event}, {:events, approval_events}] ++
             Enum.map(commands, &{:run_command, room.id, &1}) ++
             [{:room_state, room.id}]
 
         {:store, stored, Map.put(stored, "abort_commands", commands), notifications}
     end
-  end
-
-  @spec authorize_task_member!(map(), Credential.t()) :: :ok
-  def authorize_task_member!(task, %Credential{user_id: user_id}) when is_binary(user_id) do
-    if RoomAccess.project_member?(task.project_id, user_id), do: :ok, else: Repo.rollback(:unauthorized)
-  end
-
-  def authorize_task_member!(_task, _credential), do: Repo.rollback(:unauthorized)
-
-  @doc "Requires the credential's user to hold the task driver seat (no seat means unrestricted)."
-  @spec authorize_driver!(map() | nil, Credential.t()) :: :ok
-  def authorize_driver!(nil, _credential), do: :ok
-
-  def authorize_driver!(%{driver_user_id: driver_user_id}, %Credential{user_id: user_id}) do
-    if driver_user_id == user_id, do: :ok, else: Repo.rollback(:driver_required)
   end
 
   defp detail(stored) do
@@ -291,7 +270,4 @@ defmodule SymmetryControl.Workrooms.Driver do
       Map.new(effect, fn {k, v} -> {to_string(k), v} end)
     end)
   end
-
-  defp last_event_seq([], fallback), do: fallback
-  defp last_event_seq(events, _fallback), do: List.last(events)["seq"]
 end

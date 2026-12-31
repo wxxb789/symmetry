@@ -1,22 +1,17 @@
 import type { JSX } from "@solidjs/web";
 import { useParams } from "@solidjs/router";
 import { createEffect, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
-import { requestJson } from "../lib/api.ts";
 import { fetchWorkroomOverview } from "../lib/portal-api.ts";
-import type { WorkroomOverview } from "../lib/portal-schemas.ts";
-import { EventsPage } from "../lib/wire-schemas.ts";
-import { connectWorkroom, type ConnectionState } from "../lib/workroom-socket.ts";
+import type { WorkroomOverview } from "../lib/contract.ts";
+import { connectWorkroom } from "../lib/workroom-socket.ts";
 import { SessionContext } from "../shell/session.tsx";
-import type { WorkroomSource } from "./source.ts";
 import { WorkroomPage } from "./workroom-page.tsx";
 
-function LiveWorkroom(props: { readonly id: string }): JSX.Element {
+function WorkroomForId(props: { readonly id: string }): JSX.Element {
   const user = useContext(SessionContext);
   const id = untrack(() => props.id);
-  const [state, setState] = createSignal<ConnectionState>("connecting");
   const [overview, setOverview] = createSignal<WorkroomOverview | null>(null);
-  const connection = connectWorkroom(id, { taskId: () => overview()?.task_id ?? null });
-  connection.onState((next) => setState(next));
+  const room = connectWorkroom(id, { taskId: () => overview()?.task_id ?? null });
   let disposed = false;
   let overviewController: AbortController | null = null;
   let retryTimer: number | undefined;
@@ -64,12 +59,12 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
       disposed = true;
       window.clearTimeout(retryTimer);
       overviewController?.abort();
-      connection.dispose();
+      room.dispose();
     };
   });
   createEffect(
     () => ({
-      driverId: connection.view.driver()?.driver_user_id ?? null,
+      driverId: room.view.driver()?.driver_user_id ?? null,
       current: overview(),
       retry: retryTick(),
     }),
@@ -86,25 +81,9 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
       loadOverview(driverId);
     },
   );
-  const source: WorkroomSource = {
-    workroomId: id,
-    get taskId() {
-      return overview()?.task_id ?? null;
-    },
-    channel: connection.channel,
-    view: connection.view,
-    state,
-    send: connection.send,
-    history: async (fromSeq, toSeq, signal) => {
-      const limit = Math.min(500, Math.max(1, toSeq - fromSeq + 1));
-      const query = new URLSearchParams({ after_seq: String(fromSeq - 1), to_seq: String(toSeq), limit: String(limit) });
-      const page = await requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(id)}/events?${query.toString()}`, { signal });
-      return page.ok ? page.data : null;
-    },
-  };
   return (
     <WorkroomPage
-      source={source}
+      room={room}
       meta={{
         taskId: overview()?.task_id ?? null,
         repo: overview()?.project_slug ?? "symmetry",
@@ -131,7 +110,7 @@ export default function WorkroomRoute(): JSX.Element {
   const params = useParams();
   return (
     <Show when={params["id"]} keyed>
-      {(id) => <LiveWorkroom id={id} />}
+      {(id) => <WorkroomForId id={id} />}
     </Show>
   );
 }

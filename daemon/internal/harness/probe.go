@@ -287,12 +287,6 @@ func (b *outputBudget) take(requested int) int {
 	return granted
 }
 
-func (b *outputBudget) markTruncated() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.dropped = true
-}
-
 func (b *outputBudget) truncated() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -76,6 +76,7 @@
         }
       },
       "required": [
+        "schema_version",
         "task_id",
         "mode_generation",
         "subject_commit_oid",
@@ -128,6 +129,7 @@
         }
       },
       "required": [
+        "schema_version",
         "task_id",
         "mode_generation",
         "subject_commit_oid",

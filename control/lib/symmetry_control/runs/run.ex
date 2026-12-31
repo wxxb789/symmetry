@@ -7,6 +7,12 @@ defmodule SymmetryControl.Runs.Run do
 
   @state_values [:claimed, :running, :stopping, :succeeded, :failed, :stopped, :forfeited]
 
+  @active_states ~w(claimed running stopping)
+
+  @doc "States of a Run that has not ended, as stored in `runs.state`."
+  @spec active_states() :: [String.t()]
+  def active_states, do: @active_states
+
   @primary_key {:id, :binary_id, autogenerate: true}
   schema "runs" do
     field :execution_request_id, :binary_id
@@ -36,7 +42,6 @@ defmodule SymmetryControl.Runs.Run do
     field :dispatched_turn_id, :string
     field :dispatched_redaction_version, :integer
     field :dispatched_at, :utc_datetime_usec
-    field :start_turn_receipt, :map
     field :observed_native_session_id, :string
     field :inserted_at, :utc_datetime_usec
     field :updated_at, :utc_datetime_usec

@@ -15,9 +15,11 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
-	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
@@ -158,23 +160,21 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 	// Interactive admit selects an arbitrary queued request before Control
 	// reveals its access mode, so reserve the physical worktree for every
 	// attempt; a read-only receipt releases the reservation in BindAdmission.
-	admitted, releaseAdmission, err := admitWorkroom(ctx, rt, *workroomID, control.AdmitRequest{
+	run, err := rt.execution().Admit(ctx, *workroomID, control.AdmitRequest{
 		RequestID: *requestID, TargetAgentProfile: *profile, LocalWorktreeID: identity.WorktreeID,
 	})
 	if err != nil {
 		return err
 	}
-	defer releaseAdmission()
-
 	// P1-01 & P1-08: Wire a REAL live relay sink & consumer directly into admit (NEVER pass nil!).
 	sink := newWorkroomTimelineSink(stdout)
 	liveClient, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, *workroomID, sink)
 	if relayErr != nil {
-		return errors.Join(relayErr, failUnlaunchedRun(ctx, rt, admitted))
+		return run.Close(ctx, relayErr, execution.Terminal{})
 	}
 	defer stopRelay()
 
-	_, err = executeAdmittedTurn(ctx, rt, admitted, *worktreePath, *seedPath, "", argv, sink, liveClient, stdout)
+	_, err = executeAdmittedTurn(ctx, rt, run, *worktreePath, *seedPath, "", argv, sink, liveClient, stdout)
 	return err
 }
 
@@ -190,10 +190,11 @@ type turnExecutionOutcome struct {
 // then starts the turn on Control. Only the canonical seed returned by that
 // StartTurn may reach the child, after an egress check and on-disk digest verification.
 // Child output is scrubbed in memory, and writer diff evidence goes to Control over HTTP.
+// It closes the Run: whatever fails, the Run ends through internal/execution.
 func executeAdmittedTurn(
 	ctx context.Context,
 	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
+	run *execution.Run,
 	worktreePath string,
 	localSeedPath string,
 	stagingHome string,
@@ -202,49 +203,23 @@ func executeAdmittedTurn(
 	liveClient *workroom.Client,
 	stdout io.Writer,
 ) (outcome turnExecutionOutcome, retErr error) {
+	admitted := run.AdmittedRun
 	turnID := "turn-" + newLaunchIncarnationID()
 	outcome.TurnID = turnID
 	endTransitionID := "end-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
-	startedProcess := false
 	aborted := false
-	terminalAttempted := false
-	var renewal *leaseRenewalHandle
-	sendTerminal := func(transitionID, state string) error {
-		if terminalAttempted {
-			return nil
-		}
-		terminalAttempted = true
-		if renewal != nil {
-			renewal.Stop()
-		}
-		return submitInteractiveTerminal(ctx, rt, admitted, transitionID, state)
-	}
 	defer func() {
-		if retErr == nil || terminalAttempted {
-			return
-		}
-		if !startedProcess {
-			renewal.Stop()
-			retErr = errors.Join(retErr, failUnlaunchedRun(ctx, rt, admitted))
-			return
-		}
 		state := "failed"
 		if aborted || (sink != nil && sink.RunAborted(admitted.RunID)) {
 			state = "stopped"
 		}
-		if endErr := sendTerminal(endTransitionID, state); endErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("settle admitted turn terminal: %w", endErr))
-		}
-	}()
-	renewal = startLeaseRenewal(ctx, rt, admitted)
-	defer func() {
-		retErr = joinLeaseRenewal(renewal, retErr)
+		retErr = run.Close(ctx, retErr, execution.Terminal{State: state, TransitionID: endTransitionID})
 	}()
 
 	var identity worktreeid.Identity
 	var err error
 	if admitted.AccessMode == "writer" {
-		identity, err = registeredWriterIdentity(ctx, rt, admitted.LocalWorktreeID)
+		identity, err = run.Worktree(ctx)
 	} else {
 		identity, err = worktreeid.Resolve(ctx, worktreePath)
 	}
@@ -307,15 +282,21 @@ func executeAdmittedTurn(
 		}
 	}
 
-	// P1-04: Enforce real read-only isolation for readonly/reconciliation turns by running the
-	// child inside a detached Goal 0012 shadow-backed read-only snapshot directory (chmod 0500/0400)
-	// AND requiring a known native harness invoked with documented read-only sandbox flags!
+	// Every command refusal (unknown or untrusted binary, read-only violation,
+	// conflicting flags, unseedable CLI) happens here, before StartTurn.
+	launch, err := registry.Default().Plan(harness.LaunchRequest{
+		Argv:            argv,
+		AccessMode:      admitted.AccessMode,
+		LiveWorktreeDir: identity.Toplevel,
+	})
+	if err != nil {
+		return outcome, err
+	}
+	// P1-04: Readonly/reconciliation turns also run inside a detached Goal 0012 shadow-backed
+	// read-only snapshot directory (chmod 0500/0400).
 	execDir := identity.Toplevel
 	var roBeforeDigest string
 	if admitted.AccessMode == "readonly" {
-		if err := enforceReadOnlyArgv(argv, identity.Toplevel); err != nil {
-			return outcome, err
-		}
 		roDir, digest, cleanupRO, roErr := materializeReadOnlySnapshotFromShadow(ctx, identity.Toplevel)
 		if roErr != nil {
 			return outcome, fmt.Errorf("create isolated read-only snapshot: %w", roErr)
@@ -326,14 +307,10 @@ func executeAdmittedTurn(
 	}
 
 	seedFile := filepath.Join(turnDir, "seed.json")
-	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, []byte("{}"))
-	if prePrepErr != nil {
-		return outcome, prePrepErr
-	}
 	seq := admitted.SeedRoomSeq
 	startReq := control.StartTurnRequest{
 		TurnID:           turnID,
-		SteerMode:        preSteerMode,
+		SteerMode:        string(launch.SteerMode),
 		SeedRoomSeq:      &seq,
 		RedactionVersion: &admittedRV,
 
@@ -343,14 +320,11 @@ func executeAdmittedTurn(
 	if mErr != nil {
 		return outcome, fmt.Errorf("marshal start turn request: %w", mErr)
 	}
-	scrubbedStartBody, sErr := rt.scrubStructured(rawStartBody)
-	if sErr != nil {
-		return outcome, fmt.Errorf("scrub start turn request: %w", sErr)
-	}
-	startReceipt, startErr := submitTurnStart(ctx, rt, admitted, turnID, scrubbedStartBody)
+	started, startErr := deliverTurn(ctx, rt, admitted, outbox.TurnStart(admitted.RunID, turnID, rawStartBody))
 	if startErr != nil {
 		return outcome, fmt.Errorf("start admitted turn rejected before child launch: %w", startErr)
 	}
+	startReceipt := started.StartTurn
 	if err := validateStartTurnReceipt(startReceipt, admitted.RunID, turnID, admittedRV); err != nil {
 		return outcome, fmt.Errorf("start-turn receipt invalid: %w", err)
 	}
@@ -393,22 +367,17 @@ func executeAdmittedTurn(
 	}
 
 	// P1-03, P1-04 & P1-11: Bind canonical seed input & read-only sandbox flags directly into
-	// the native harness CLI contract, and distinguish known native harness adapters from
-	// arbitrary untrusted binaries (which report steer_mode="unsupported" & tool evidence="unknown").
-	resolvedExe, childArgs, detectedAdapter, trustedProvider, nativeSeedBound, steerMode, prepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, canonicalSeedBytes)
-	if prepErr != nil {
-		return outcome, prepErr
-	}
-	knownAdapter := detectedAdapter != ""
-	expectedAdapter := admitted.TargetAgentProfile
-	if detectedAdapter != "" {
-		expectedAdapter = detectedAdapter
+	// the native harness CLI contract. Arbitrary or untrusted binaries report
+	// steer_mode="unsupported" & tool evidence="unknown".
+	childArgs, err := launch.ChildArgs(execDir, seedFile, canonicalSeedBytes)
+	if err != nil {
+		return outcome, err
 	}
 
 	// One-shot native launches use EOF stdin because stock Codex reads it to EOF before dispatch.
 	var inRead io.Reader
 	var inWrite *os.File
-	if !nativeSeedBound {
+	if !launch.SeedBound {
 		var pipeRead *os.File
 		pipeRead, inWrite, err = os.Pipe()
 		if err != nil {
@@ -424,9 +393,9 @@ func executeAdmittedTurn(
 			_ = inWrite.Close()
 		}
 	}
-	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, trustedProvider, nativeSeedBound, sink, rt, rt.boundary, inWrite)
+	defer closeStdinPipe()
+	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, launch, sink, rt, rt.boundary, inWrite)
 	if err != nil {
-		closeStdinPipe()
 		return outcome, err
 	}
 	bridge.BindExpectedSeed(admitted.SeedRoomSeq, seedSHA)
@@ -458,27 +427,20 @@ func executeAdmittedTurn(
 	childEnv := buildScrubbedChildEnv(admitted.AccessMode, identity.Toplevel, execDir, extraEnv)
 
 	var steerDeliver func(context.Context, workroom.Command) error
-	if steerMode == string(harness.SteerNativeMidTurn) {
+	if launch.SteerMode == harness.SteerNativeMidTurn {
 		steerDeliver = bridge.DeliverSteer
 	}
 
-	if admitted.AccessMode == "writer" {
-		if err := rt.store.SetWriterLaunch(ctx, identity.WorktreeID, admitted.RunID, admitted.ClaimID, true); err != nil {
-			closeStdinPipe()
-			return outcome, fmt.Errorf("fence writer launch: %w", err)
-		}
-	}
-	runOutcome, runErr := supervise.Run(ctx, supervise.Plan{
+	exit, runErr := run.Supervise(ctx, execution.Process{LeaseEndsAtExit: true, Plan: supervise.Plan{
 		Command: supervise.Command{
-			Path:      resolvedExe,
-			Args:      childArgs,
-			Dir:       execDir,
-			Env:       childEnv,
-			Stdin:     inRead,
-			Stream:    true,
-			Stdout:    supervise.SinkFunc(bridge.Drain),
-			Stderr:    supervise.SinkFunc(bridge.DrainStderr),
-			StopGrace: launchStopGrace,
+			Path:   launch.Executable,
+			Args:   childArgs,
+			Dir:    execDir,
+			Env:    childEnv,
+			Stdin:  inRead,
+			Stream: true,
+			Stdout: supervise.SinkFunc(bridge.Drain),
+			Stderr: supervise.SinkFunc(bridge.DrainStderr),
 		},
 		// Close the control stdin write end before the supervisor proves the tree
 		// stopped so a child blocked reading stdin sees EOF promptly on stop.
@@ -488,9 +450,8 @@ func executeAdmittedTurn(
 			}
 		},
 		OnStarted: func(startCtx context.Context, handle *supervise.Handle) error {
-			startedProcess = true
 			sink.RegisterSessionControlWithSteer(admitted.RunID, turnID, handle.Tree(), steerDeliver)
-			if !nativeSeedBound {
+			if !launch.SeedBound {
 				if deliverErr := bridge.DeliverCanonicalSeed(admitted.SeedRoomSeq, seedSHA, canonicalSeedBytes); deliverErr != nil {
 					return fmt.Errorf("deliver canonical seed to child stdin: %w", deliverErr)
 				}
@@ -501,41 +462,24 @@ func executeAdmittedTurn(
 			bridge.SignalTurnReady()
 			return nil
 		},
-	})
-	renewal.Stop()
-	aborted = sink.RunAborted(admitted.RunID)
-	sink.UnregisterSessionControl(admitted.RunID)
-	closeStdinPipe()
-	outcome.ProcessExitErr = runOutcome.ExitErr
-	if runErr != nil && runOutcome.Pid == 0 {
-		if admitted.AccessMode == "writer" {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-			defer cancel()
-			if err := rt.store.SetWriterLaunch(cleanupCtx, identity.WorktreeID, admitted.RunID, admitted.ClaimID, false); err != nil {
-				return outcome, errors.Join(runErr, err)
-			}
-		}
+	}, AfterExit: func(supervise.Outcome, error) error {
+		aborted = sink.RunAborted(admitted.RunID)
+		sink.UnregisterSessionControl(admitted.RunID)
+		closeStdinPipe()
+		return nil
+	}})
+	outcome.ProcessExitErr = exit.ExitErr
+	if !run.Started() || !exit.Proof.Proven {
 		return outcome, runErr
 	}
-	startedProcess = true
-	if !runOutcome.Proof.Proven {
-		return outcome, errors.Join(runErr, errors.New("prove admitted turn stopped: no OS stop proof"))
-	}
-	waitErr := runOutcome.ExitErr
+	waitErr := exit.ExitErr
 	var afterSnap agentswitch.GitSnapshot
 	var snapErr error
 	var diffErrMsg string
-	if admitted.AccessMode == "writer" {
-		var stopErr error
-		afterSnap, snapErr, stopErr = releaseWriterWithProof(ctx, rt, runOutcome.Proof, identity, admitted)
-		if stopErr != nil || runErr != nil {
-			// A switch owns the source Run's End once its stop fence exists.
-			// Report the refusal without submitting a competing terminal transition.
-			var stopRejection *control.APIError
-			if errors.As(stopErr, &stopRejection) && stopRejection.Status == http.StatusConflict && stopRejection.Code == "switch_in_progress" {
-				terminalAttempted = true
-			}
-			return outcome, errors.Join(runErr, stopErr, snapErr)
+	if run.Writer() {
+		afterSnap, snapErr = exit.Evidence, exit.EvidenceErr
+		if releaseErr := run.Release(ctx); releaseErr != nil || runErr != nil {
+			return outcome, errors.Join(runErr, releaseErr, snapErr)
 		}
 		if snapErr != nil && afterSnap.HEAD != "" {
 			diffErrMsg, snapErr = snapErr.Error(), nil
@@ -647,17 +591,13 @@ func executeAdmittedTurn(
 		ObservedNativeSession:  outcome.ObservedSessionID,
 	}
 
-	// P1-R10-01: Route the ENTIRE turn settlement payload through Goal 0012's structured
-	// egress scrubber BEFORE transmitting to Control!
+	// P1-R10-01: The outbox routes the ENTIRE turn settlement payload through Goal
+	// 0012's structured egress scrubber BEFORE transmitting to Control!
 	rawMsgBody, mErr := json.Marshal(msgReq)
 	if mErr != nil {
 		return outcome, fmt.Errorf("marshal turn reply payload: %w", mErr)
 	}
-	scrubbedMsgBody, sErr := rt.scrubStructured(rawMsgBody)
-	if sErr != nil {
-		return outcome, fmt.Errorf("scrub turn reply payload: %w", sErr)
-	}
-	ack, pubErr := submitTurnPublish(ctx, rt, admitted, turnID, scrubbedMsgBody)
+	published, pubErr := deliverTurn(ctx, rt, admitted, outbox.TurnPublish(admitted.RunID, turnID, rawMsgBody))
 	if pubErr != nil {
 		if isStaleRoomSeqRefusal(pubErr) {
 			rawHeldBody, hmErr := json.Marshal(control.HeldDraftRequest{
@@ -671,14 +611,10 @@ func executeAdmittedTurn(
 			if hmErr != nil {
 				return outcome, fmt.Errorf("marshal held draft payload: %w", hmErr)
 			}
-			scrubbedHeldBody, hsErr := rt.scrubStructured(rawHeldBody)
-			if hsErr != nil {
-				return outcome, fmt.Errorf("scrub held draft payload: %w", hsErr)
-			}
-			if holdErr := submitTurnHold(ctx, rt, admitted, turnID, scrubbedHeldBody); holdErr != nil {
+			if _, holdErr := deliverTurn(ctx, rt, admitted, outbox.TurnHold(admitted.RunID, turnID, rawHeldBody)); holdErr != nil {
 				return outcome, fmt.Errorf("hold stale reply after %v: %w", pubErr, holdErr)
 			}
-			if endErr := sendTerminal(endTransitionID, terminalState); endErr != nil {
+			if endErr := run.Settle(ctx, execution.Terminal{State: terminalState, TransitionID: endTransitionID}); endErr != nil {
 				return outcome, fmt.Errorf("settle admitted turn End: %w", endErr)
 			}
 			return outcome, writeJSON(stdout, map[string]any{
@@ -690,41 +626,18 @@ func executeAdmittedTurn(
 		return outcome, fmt.Errorf("publish admitted turn reply: %w", pubErr)
 	}
 
-	if endErr := sendTerminal(endTransitionID, terminalState); endErr != nil {
+	if endErr := run.Settle(ctx, execution.Terminal{State: terminalState, TransitionID: endTransitionID}); endErr != nil {
 		return outcome, fmt.Errorf("settle admitted turn End: %w", endErr)
 	}
 	return outcome, writeJSON(stdout, map[string]any{
 		"run_id":        admitted.RunID,
 		"turn_id":       turnID,
 		"seed_sha256":   seedSHA,
-		"silent":        ack.Silent,
-		"seq":           ack.Seq,
-		"room_seq":      ack.RoomSeq,
+		"silent":        published.RoomMessage.Silent,
+		"seq":           published.RoomMessage.Seq,
+		"room_seq":      published.RoomMessage.RoomSeq,
 		"mutated_files": mutatedFiles,
 		"diff_err":      diffErrMsg,
 		"exit_err":      errString(waitErr),
 	})
-}
-
-// releaseWriterWithProof journals OS evidence first. Final diff capture and
-// delivery are a separate concern and cannot suppress Stop.
-func releaseWriterWithProof(ctx context.Context, rt *daemonRuntime, proof proc.StopProof, identity worktreeid.Identity, admitted *control.AdmittedRun) (agentswitch.GitSnapshot, error, error) {
-	if !proof.Proven {
-		return agentswitch.GitSnapshot{}, nil, state.ErrWorktreeReleaseNotProven
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	rec := state.WorktreeRelease{
-		WorktreeID: identity.WorktreeID, OwnerRunID: admitted.RunID, ClaimID: admitted.ClaimID,
-		OSMechanism: proof.OSMechanism, Pid: proof.Pid, TaskID: admitted.TaskID,
-		EvidencePending: true, WorktreePath: identity.Toplevel,
-	}
-	if err := rt.store.RecordWriterStop(cleanupCtx, rec); err != nil {
-		return agentswitch.GitSnapshot{}, nil, fmt.Errorf("journal writer stop: %w", err)
-	}
-	snapshot, evidenceErr := reconcilePendingWorktreeEvidence(cleanupCtx, rt, &rec)
-	releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancelRelease()
-	_, stopErr := releaseWriter(releaseCtx, rt, identity.WorktreeID, admitted.RunID, admitted.ClaimID)
-	return snapshot, evidenceErr, stopErr
 }

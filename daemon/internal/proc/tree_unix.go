@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"sync"
 	"syscall"
 	"time"
 )
-
-var trees sync.Map
 
 // Tree is a root process started in its own process group.
 // A single background goroutine reaps the direct child once so Stop never blocks on an
@@ -39,14 +36,17 @@ func StartTree(spec Spec) (*Tree, error) {
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
 	command.Env = spec.Env
-	// P2 (P1-03): Avoid assigning a typed-nil (*os.File)(nil) to io.Reader command.Stdin;
-	// leaving command.Stdin as a true nil interface makes os/exec attach /dev/null (EOF)
-	// instead of closing fd 0.
+	// A typed-nil *os.File in these interface fields would close the child's fd;
+	// a true nil interface makes os/exec attach the null device.
 	if spec.Stdin != nil {
 		command.Stdin = spec.Stdin
 	}
-	command.Stdout = spec.Stdout
-	command.Stderr = spec.Stderr
+	if spec.Stdout != nil {
+		command.Stdout = spec.Stdout
+	}
+	if spec.Stderr != nil {
+		command.Stderr = spec.Stderr
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := command.Start(); err != nil {
@@ -58,7 +58,6 @@ func StartTree(spec Spec) (*Tree, error) {
 		cmd:  command,
 		done: make(chan struct{}),
 	}
-	trees.Store(tree.pid, tree)
 
 	go func() {
 		tree.waitErr = command.Wait()
@@ -93,7 +92,6 @@ func (t *Tree) Wait() error {
 // Stop signals the whole group, escalates to SIGKILL, and polls until the group is gone.
 // Even if the root already exited, Stop still terminates and verifies the entire process group.
 func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
-	defer trees.Delete(t.pid)
 	if err := stopGroup(ctx, t.pid, grace); err != nil {
 		return err
 	}
@@ -110,17 +108,6 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 // callers MUST NOT schedule a background Stop retry that could signal a
 // recycled PGID.
 func (t *Tree) HasRetainedHandle() bool { return false }
-
-// Stop terminates the process group led by pid and proves every member disappeared.
-func Stop(ctx context.Context, pid int, grace time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-	if value, ok := trees.Load(pid); ok {
-		return value.(*Tree).Stop(ctx, grace)
-	}
-	return stopGroup(ctx, pid, grace)
-}
 
 func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {

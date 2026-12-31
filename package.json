@@ -6,9 +6,9 @@
   "scripts": {
     "check": "bun run .harness/check.ts",
     "contracts:generate": "bun run contracts/scripts/generate.ts",
-    "contracts:check": "bun run contracts/scripts/generate.ts --check && bun run node_modules/typescript/bin/tsc --project contracts/tsconfig.json && bun test contracts/scripts/contracts.test.ts && bun run contracts/scripts/check.ts",
+    "contracts:check": "bun run .harness/check.ts --group contracts",
     "contracts:typecheck": "bun run node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
-    "contracts:test": "bun test contracts/scripts/contracts.test.ts",
+    "contracts:test": "bun test ./contracts/scripts",
     "e2e": "bun run e2e/run.ts",
     "release:check": "bun run .harness/check.ts --group release"
   },

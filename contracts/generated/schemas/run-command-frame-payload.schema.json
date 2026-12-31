@@ -16,10 +16,6 @@
     "RunCommandFrameSteer": {
       "type": "object",
       "properties": {
-        "schema_version": {
-          "type": "string",
-          "const": "symmetry.v2.run_command"
-        },
         "id": {
           "$ref": "uuid.schema.json"
         },
@@ -57,10 +53,6 @@
     "RunCommandFrameAbort": {
       "type": "object",
       "properties": {
-        "schema_version": {
-          "type": "string",
-          "const": "symmetry.v2.run_command"
-        },
         "id": {
           "$ref": "uuid.schema.json"
         },
@@ -104,10 +96,6 @@
     "RunCommandFrameApproveTool": {
       "type": "object",
       "properties": {
-        "schema_version": {
-          "type": "string",
-          "const": "symmetry.v2.run_command"
-        },
         "id": {
           "$ref": "uuid.schema.json"
         },

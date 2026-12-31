@@ -193,16 +193,6 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
     await assertAsset(base, asset, "javascript");
     await assertAsset(base, style, "text/css");
 
-    const apiResponse = await fetchWithTimeout(
-      `${base}/api/v1/runs`,
-      { method: "POST", headers: { "content-type": "application/json" }, body: "not-json" },
-      30_000,
-    );
-    const apiBody = apiResponse.body;
-    writeFileSync(path.join(logDir, "api-v1.json"), apiBody);
-    if (apiResponse.status !== 410) throw new Error(`/api/v1/* answered ${apiResponse.status}, want 410`);
-    assertJsonField(apiBody, "error", "protocol_retired", "/api/v1/* is not protocol_retired");
-
     const checksMount = `${path.join(context.root, ".harness", "checks")}:/smoke:ro`;
     const authSurface = requireOk(
       await runDocker(

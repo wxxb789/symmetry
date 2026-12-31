@@ -39,9 +39,14 @@ const maxSafeInteger = "9007199254740991"
 // ScanWireJSON rejects documents above the shared byte cap, invalid UTF-8, duplicate
 // object members at any depth, bare integers outside the IEEE-754 safe range, numbers
 // outside the finite double range, and trailing bytes.
-func ScanWireJSON(data []byte) *Failure {
-	if len(data) > maxInputBytes {
-		return &Failure{Code: codeTooLarge, Message: fmt.Sprintf("payload exceeds the %d-byte JSON cap", maxInputBytes)}
+func ScanWireJSON(data []byte) *Failure { return ScanWireJSONWithin(data, maxInputBytes) }
+
+// ScanWireJSONWithin applies the ScanWireJSON rules with an operation-specific byte
+// cap, for operations whose contract declares a larger body (such as the 2 MiB
+// decompressed archive ingest).
+func ScanWireJSONWithin(data []byte, maxBytes int) *Failure {
+	if len(data) > maxBytes {
+		return &Failure{Code: codeTooLarge, Message: fmt.Sprintf("payload exceeds the %d-byte JSON cap", maxBytes)}
 	}
 	if !utf8.Valid(data) {
 		return &Failure{Code: codeInvalidUTF8, Message: "payload is not valid UTF-8"}

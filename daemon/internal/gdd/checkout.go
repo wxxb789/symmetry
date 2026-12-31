@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 // Checkpoint adopts ONLY the explicitly consented deliverable paths from dir into
@@ -302,6 +304,7 @@ func (c *Checkout) Verify(ctx context.Context, subjectOID string) error {
 // detaches Git from the parent repository's shared `.git` metadata (`GIT_DIR=/dev/null`,
 // `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`)
 // and directs temporary outputs into the isolated writable ScratchDir (P1-03).
+// Review/gate commands run agent-written code, so no VCS credential is included.
 func (c *Checkout) ReviewEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -316,7 +319,8 @@ func (c *Checkout) ReviewEnv() []string {
 			upper == "GIT_ALTERNATE_OBJECT_DIRECTORIES", upper == "GIT_CONFIG_GLOBAL",
 			upper == "GIT_CONFIG_PARAMETERS", upper == "GIT_SSH_COMMAND",
 			upper == "GIT_ASKPASS", upper == "SSH_ASKPASS",
-			upper == "TMP", upper == "TEMP", upper == "TMPDIR":
+			upper == "TMP", upper == "TEMP", upper == "TMPDIR",
+			supervise.IsVCSCredentialKey(upper):
 			continue
 		default:
 			env = append(env, kv)
@@ -340,32 +344,25 @@ func (c *Checkout) ReviewEnv() []string {
 	return env
 }
 
-// RunReadOnly executes one review/gate command inside the self-contained snapshot
-// with isolated read-only Git/env boundaries and re-verifies snapshot integrity afterward (P1-03).
-func (c *Checkout) RunReadOnly(ctx context.Context, subjectOID, name string, args ...string) ([]byte, error) {
-	return c.RunReadOnlyWithEnv(ctx, subjectOID, nil, name, args...)
-}
-
-// RunReadOnlyWithEnv runs a review/gate command inside the self-contained snapshot with
-// optional extra frozen-binding env vars (e.g. SYMMETRY_FROZEN_CHECK_POLICY_PATH) merged
-// cleanly without allowing Git override injection (P1-01, P1-03).
-func (c *Checkout) RunReadOnlyWithEnv(ctx context.Context, subjectOID string, extraEnv []string, name string, args ...string) ([]byte, error) {
-	if c == nil || c.runner == nil {
-		return nil, errors.New("gdd: checkout runner is not configured")
-	}
-	envRunner, ok := c.runner.(EnvRunner)
-	if !ok {
-		return nil, errors.New("gdd: read-only review execution requires an EnvRunner")
+// RunReadOnlyWithEnv runs one review/gate command through runner inside the
+// self-contained snapshot with isolated read-only Git/env boundaries, merging
+// extra frozen-binding env vars (e.g. SYMMETRY_FROZEN_CHECK_POLICY_PATH) without
+// allowing Git override injection, and re-verifies snapshot integrity afterward
+// (P1-01, P1-03).
+func (c *Checkout) RunReadOnlyWithEnv(ctx context.Context, subjectOID string, runner EnvRunner, extraEnv []string, name string, args ...string) ([]byte, error) {
+	if c == nil || runner == nil {
+		return nil, errors.New("gdd: read-only execution requires a checkout and a runner")
 	}
 	env := c.ReviewEnv()
 	for _, kv := range extraEnv {
 		key, _, ok := strings.Cut(kv, "=")
-		if !ok || strings.TrimSpace(key) == "" || isForbiddenGitTransportEnv(strings.ToUpper(strings.TrimSpace(key))) {
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		if !ok || upper == "" || isForbiddenGitTransportEnv(upper) || supervise.IsVCSCredentialKey(upper) {
 			continue
 		}
 		env = append(env, kv)
 	}
-	out, err := envRunner.RunWithEnv(ctx, c.Path, env, nil, name, args...)
+	out, err := runner.RunWithEnv(ctx, c.Path, env, nil, name, args...)
 	if verifyErr := c.Verify(ctx, subjectOID); verifyErr != nil {
 		return out, errors.Join(err, verifyErr)
 	}
@@ -672,7 +669,8 @@ func sanitizedGitPlumbingEnv(gitDir, indexFile string) []string {
 		}
 		upper := strings.ToUpper(key)
 		if upper == "GIT_DIR" || upper == "GIT_WORK_TREE" || upper == "GIT_COMMON_DIR" ||
-			upper == "GIT_INDEX_FILE" || upper == "GIT_CONFIG_GLOBAL" || upper == "GIT_CONFIG_PARAMETERS" {
+			upper == "GIT_INDEX_FILE" || upper == "GIT_CONFIG_GLOBAL" || upper == "GIT_CONFIG_PARAMETERS" ||
+			supervise.IsVCSCredentialKey(upper) {
 			continue
 		}
 		env = append(env, kv)

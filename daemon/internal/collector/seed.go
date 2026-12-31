@@ -51,23 +51,6 @@ type SwitchReceiptStore interface {
 	LookupSwitchReceipt(ctx context.Context, switchID string) (SwitchReceipt, bool, error)
 }
 
-// MemorySwitchReceiptStore is an in-memory SwitchReceiptStore for tests and
-// daemon wiring.
-type MemorySwitchReceiptStore struct {
-	Receipts map[string]SwitchReceipt
-}
-
-func (s MemorySwitchReceiptStore) LookupSwitchReceipt(ctx context.Context, switchID string) (SwitchReceipt, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return SwitchReceipt{}, false, err
-	}
-	if s.Receipts == nil {
-		return SwitchReceipt{}, false, nil
-	}
-	receipt, ok := s.Receipts[switchID]
-	return receipt, ok, nil
-}
-
 // SeedEntryDigest computes the canonical digest of an imported target entry
 // from its role, native entry id, and scrubbed content digest.
 func SeedEntryDigest(role Role, nativeEntryID, contentSHA256 string) string {

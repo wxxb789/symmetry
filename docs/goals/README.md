@@ -25,7 +25,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
   Capability Matrix, and a `--help`/semver observation is discovery, never sandbox proof.
 - **v2 wire and auth cutover:** `contracts/spec/*.tsp` (TypeSpec, compiling to OpenAPI 3.1,
   JSON Schema Draft 2020-12, `protocol-manifest.json`, and `errors.json`) plus the strict raw-JSON scanner are
-  the only binding wire protocol; `/api/v1/*` answers `410 protocol_retired`. Authentication is
+  the only binding wire protocol. Authentication is
   zero-secret Microsoft Entra ID (browser-bound PKCE login transaction and delegated API device
   enrollment), with four credential classes and use-time revocation checks described in
   [architecture-and-auth.md](../design/architecture-and-auth.md).

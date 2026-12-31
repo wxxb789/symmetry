@@ -84,7 +84,7 @@ In v1, `(task_id, generation)` and a partial unique index allowed only one activ
 - **Room Timeline Lookup vs. Immutable Archive Turn Identity**: `workroom_id + seq` identifies a durable `room_events` record (`symmetry_get_room_turns(workroom_id, from_seq, to_seq)`). Every archived CLI turn has an immutable UUID **`turn_id`** (`collected_turns.id`) **and** immutable composite key **`(session_id, incarnation_seq, turn_seq)`**—never `(session_id, turn_seq)` alone. Durable citations, room event links (`archive_turn_id`, `archive_session_id`, `archive_incarnation_seq`, `archive_turn_seq`), quarantine requests, and `symmetry_get_turn` always bind `turn_id` or explicit `(session_id, incarnation_seq, turn_seq)` so log compaction/rewrites never alter historical links; defaulting to `current_incarnation_seq` is permitted only for live interactive browsing.
 - **Instance Attribution (Zero Ownerless Uploads)**: Every enrolled instance (`member` or `automation`) is enrolled via delegated `Instance.Enroll` by an authenticated team user (`instances.owner_user_id NOT NULL`). Archive ingest derives `instance_id`, `user_id = instances.owner_user_id`, and `origin_kind = ('human' | 'automation')` (from `instance_kind`) server-side—never inventing a synthetic human or accepting null/client-supplied owners.
 - **Canonical Capabilities Enum Spellings**: `steer_mode` is strictly `"native_mid_turn" | "next_turn" | "unsupported"` across Go, Elixir, JSON Schema, and TypeScript (retiring mixed `guidance:native_steer` aliases; only adapters with proven turn-bound application receipts report `"native_mid_turn"`).
-- **Canonical Harness Kind Spellings**: `harness_kind` uses canonical names (`claude_code`, `codex`, `copilot`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity`) uniformly across wire contracts, archive ingest, heartbeats, and UI (retiring the legacy `claude` alias).
+- **Canonical Harness Kind Spellings**: `harness_kind` uses canonical names (`claude_code`, `codex`, `copilot`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity`) uniformly across wire contracts, archive ingest, heartbeats, and UI; no aliases are accepted.
 - **TypeSpec Protocol Seam & Native JSON Schema Draft 2020-12 Contract**: `contracts/spec/*.tsp` is the single authoritative **Protocol Contract** ([ADR-0001](../adr/0001-typespec-protocol-seam.md), [`architecture-refactor-v2.md`](architecture-refactor-v2.md)), natively emitting **OpenAPI 3.1**, strictly closed **JSON Schema Draft 2020-12** (`"$schema": "https://json-schema.org/draft/2020-12/schema"`, format assertions enabled, `prefixItems` for fixed tuples), `protocol-manifest.json` (HTTP + Phoenix Channel operations), and the closed `errors.json` catalog (`{error, retry, detail?, context?}`). Schemas are validated natively by Elixir **`jsv`** (`formats: true`), Go **`santhosh-tekuri/jsonschema/v6`** (`AssertFormat()`), and Bun/TS **`Ajv2020`** + `ajv-formats` (browser SPA uses compile-time zero-`eval` generated validators, never bundling `ajv`) with **shared positive and negative dialect/semantic fixtures** executed in all three runtimes **after** raw-wire scanning (UTF-8, duplicate-key rejection, and bare integer bounds `<= 9_007_199_254_740_991` `MAX_SAFE_INTEGER`, failing `400 malformed_wire_json`).
 
 ### Canonical Wire Envelope Fixtures (`contracts/fixtures/`, compiled from `contracts/spec/*.tsp`)
@@ -96,12 +96,7 @@ In v1, `(task_id, generation)` and a partial unique index allowed only one activ
   "archive_session_id": "0193ad05-...", "archive_incarnation_seq": 1, "archive_turn_seq": 14,
   "payload": { "body": "Added group-overage fail-closed check." }, "occurred_at": "2026-12-09T14:06:02Z" }
 
-// 2. Archive Turn & Citation (`archive-turn.schema.json`)
-{ "turn_id": "0193ad0e-...", "session_id": "0193ad05-...", "incarnation_seq": 1, "turn_seq": 14, "native_entry_id": "msg_9a",
-  "is_imported_seed": false, "role": "assistant", "files_touched": ["control/lib/symmetry_control/accounts/entra_verifier.ex"],
-  "content_text": "Verified _claim_names.groups rejection.", "truncated": false }
-
-// 3. Switch & GDD Stage Receipts (`receipts.schema.json`)
+// 2. Switch & GDD Stage Receipts (`receipts.schema.json`)
 { "switch_id": "0193ad20-...", "worktree_id": "0193ac01-...", "from_run_id": "0193ad09-...",
   "stop_proof": { "wait_stopped": true, "os_mechanism": "windows_job_object" },
   "fidelity": { "converted": true, "installed": true, "loaded": true, "resumed": null,

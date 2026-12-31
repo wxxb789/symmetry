@@ -24,7 +24,7 @@ declare namespace Bun {
   interface SpawnOptions {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
-    stdin?: "ignore" | "inherit" | "pipe";
+    stdin?: SpawnStdio;
     stdout?: SpawnStdio;
     stderr?: SpawnStdio;
     windowsHide?: boolean;
@@ -51,6 +51,10 @@ declare namespace Bun {
     digest(encoding: "hex" | "base64"): string;
   }
 
+  const markdown: {
+    render(markdown: string, callbacks: Partial<Record<"th" | "td" | "tr" | "table", (children: string) => string>>): string;
+  };
+
   const YAML: {
     parse(source: string): unknown;
   };
@@ -59,7 +63,7 @@ declare namespace Bun {
 declare module "bun:test" {
   interface TestFn {
     (name: string, fn: () => void | Promise<void>, timeout?: number): void;
-    skip(name: string, fn: () => void | Promise<void>, timeout?: number): void;
+    skip(name: string, fn?: () => void | Promise<void>, timeout?: number): void;
     skipIf(condition: boolean): (name: string, fn: () => void | Promise<void>, timeout?: number) => void;
     todo(name: string, fn?: () => void | Promise<void>): void;
   }

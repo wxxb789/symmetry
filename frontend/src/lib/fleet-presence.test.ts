@@ -1,175 +1,107 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Channel } from "phoenix";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stubBrowserGlobals } from "../test-support/browser-globals.ts";
+import { fakePhoenix, type FakePhoenix, type PhoenixMessage } from "../test-support/fake-phoenix.ts";
+import { json, stubFetch, type FetchStub } from "../test-support/http.ts";
 import { connectFleetPresence, type FleetPresenceStatus } from "./fleet-presence.ts";
-import { disconnectSharedPortalSocket, sharedPortalSocket } from "./workroom-socket.ts";
+import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
 
-interface FakeChannel {
-  readonly handlers: Map<string, (payload: unknown) => void>;
-  readonly join: () => unknown;
-  readonly leave: () => unknown;
-  readonly joinCalls: () => number;
-  readonly leaveCalls: () => number;
-  readonly on: (event: string, cb: (payload: unknown) => void) => number;
-  readonly onError: (cb: () => void) => void;
-  readonly onClose: () => void;
-  readonly state: string;
-  readonly joinRef: () => string;
-  triggerError: () => void;
-}
+const GRANT = { token: `sym_ws_${"a".repeat(32)}.${"b".repeat(32)}`, expires_at: "2999-01-01T00:00:00Z" };
 
-function makeFakeChannel(): FakeChannel {
-  const handlers = new Map<string, (payload: unknown) => void>();
-  let errorCb: (() => void) | null = null;
-  let joinCount = 0;
-  let leaveCount = 0;
-  const joinPush = { receive: () => joinPush };
-  return {
-    handlers,
-    join: () => {
-      joinCount += 1;
-      return joinPush;
+/** One subscriber, recording what it is told; `told` resolves when a status arrives. */
+function subscribe(teamId: string) {
+  const statuses: FleetPresenceStatus[] = [];
+  const online: string[][] = [];
+  const waiting = new Map<FleetPresenceStatus, (value: null) => void>();
+  const handle = connectFleetPresence(teamId, {
+    onStatus: (status) => {
+      statuses.push(status);
+      waiting.get(status)?.(null);
     },
-    leave: () => {
-      leaveCount += 1;
-    },
-    joinCalls: () => joinCount,
-    leaveCalls: () => leaveCount,
-    on: (event, cb) => {
-      handlers.set(event, cb);
-      return 1;
-    },
-    onError: (cb: () => void) => {
-      errorCb = cb;
-    },
-    onClose: () => undefined,
-    state: "joined",
-    joinRef: () => "1",
-    triggerError: () => errorCb?.(),
+    onOnlineIds: (ids) => online.push([...ids].toSorted()),
+  });
+  const told = (status: FleetPresenceStatus): Promise<null> => {
+    if (statuses.includes(status)) return Promise.resolve(null);
+    const { promise, resolve } = Promise.withResolvers<null>();
+    waiting.set(status, resolve);
+    return promise;
   };
+  return { handle, statuses, online, told };
 }
 
-function presenceMeta(id: string): { metas: { phx_ref: string }[] } {
-  return { metas: [{ phx_ref: `ref-${id}` }] };
-}
+const metas = (id: string) => ({ metas: [{ phx_ref: `ref-${id}` }] });
 
-afterEach(() => {
-  disconnectSharedPortalSocket();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
+let server: FakePhoenix;
+let http: FetchStub;
+beforeEach(() => {
+  stubBrowserGlobals();
+  server = fakePhoenix();
+  server.install();
+  http = stubFetch({ "POST /portal/api/ws-grant": GRANT });
 });
 
-describe("connectFleetPresence shared topic lifecycle", () => {
-  it("recovers cleanly on retry when initial ws-grant / ensureConnected fails", async () => {
-    const managed = sharedPortalSocket();
-    const firstChannel = makeFakeChannel();
-    const secondChannel = makeFakeChannel();
-    vi.spyOn(managed.socket, "isConnected").mockReturnValue(false);
-    const ensureSpy = vi.spyOn(managed, "ensureConnected").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    const channelSpy = vi
-      .spyOn(managed.socket, "channel")
-      .mockReturnValueOnce(firstChannel as never)
-      .mockReturnValueOnce(secondChannel as never);
+/** Accepts the join and syncs `ids` as present. */
+function goLive(join: PhoenixMessage, ...ids: string[]): void {
+  server.reply(join, "ok");
+  server.push(join, "presence_state", Object.fromEntries(ids.map((id) => [id, metas(id)])));
+}
 
-    const statusesA: FleetPresenceStatus[] = [];
-    const handleA = connectFleetPresence("team-recover", {
-      onOnlineIds: () => undefined,
-      onStatus: (s) => statusesA.push(s),
-    });
-    await Promise.resolve();
-    await Promise.resolve();
+describe("fleet presence", () => {
+  it("abandons the topic when the socket cannot connect and joins afresh on the next subscribe", async () => {
+    http.on("POST /portal/api/ws-grant", () => json({ error: "unauthorized" }, 401));
+    const failed = subscribe("offline");
+    await failed.told("disconnected");
+    expect(failed.statuses).toEqual(["connecting", "disconnected"]);
+    expect(server.received).toEqual([]);
 
-    expect(statusesA).toEqual(["connecting", "disconnected"]);
-    expect(firstChannel.joinCalls()).toBe(0);
-    expect(firstChannel.leaveCalls()).toBe(1);
-
-    const statusesB: FleetPresenceStatus[] = [];
-    const onlineSnapshotsB: ReadonlySet<string>[] = [];
-    const handleB = connectFleetPresence("team-recover", {
-      onOnlineIds: (ids) => onlineSnapshotsB.push(ids),
-      onStatus: (s) => statusesB.push(s),
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(ensureSpy).toHaveBeenCalledTimes(2);
-    expect(channelSpy).toHaveBeenCalledTimes(2);
-    expect(secondChannel.joinCalls()).toBe(1);
-    secondChannel.handlers.get("presence_state")?.({ "inst-a": presenceMeta("a"), "inst-b": presenceMeta("b") });
-    expect(statusesB).toContain("live");
-    expect(onlineSnapshotsB.at(-1)).toEqual(new Set(["inst-a", "inst-b"]));
-
-    handleA.dispose();
-    expect(secondChannel.leaveCalls()).toBe(0);
-    handleB.dispose();
-    expect(secondChannel.leaveCalls()).toBe(1);
+    http.on("POST /portal/api/ws-grant", GRANT);
+    const retry = subscribe("offline");
+    const join = await server.next("phx_join");
+    expect(join.topic).toBe("fleet:offline");
+    server.reply(join, "ok");
+    expect(retry.statuses).not.toContain("live");
+    server.push(join, "presence_state", { a: metas("a"), b: metas("b") });
+    expect(retry.statuses.at(-1)).toBe("live");
+    expect(retry.online).toEqual([["a", "b"]]);
   });
 
-  it("reference-counts concurrent subscribers and leaves only when the last subscriber disposes", () => {
-    const managed = sharedPortalSocket();
-    const channel = makeFakeChannel();
-    vi.spyOn(managed.socket, "isConnected").mockReturnValue(true);
-    const channelSpy = vi.spyOn(managed.socket, "channel").mockReturnValue(channel as never);
+  it("shares one channel per team, replays to late subscribers and leaves with the last one", async () => {
+    const leave = vi.spyOn(Channel.prototype, "leave");
+    const first = subscribe("shared");
+    const join = await server.next("phx_join");
+    goLive(join, "a");
 
-    const seenA: ReadonlySet<string>[] = [];
-    const seenB: ReadonlySet<string>[] = [];
-    const statusesB: FleetPresenceStatus[] = [];
+    const late = subscribe("shared");
+    expect(late.statuses).toEqual(["live"]);
+    expect(late.online).toEqual([["a"]]);
 
-    const handleA = connectFleetPresence("team-shared", {
-      onOnlineIds: (ids) => seenA.push(ids),
-      onStatus: () => undefined,
-    });
-    channel.handlers.get("presence_state")?.({ "inst-1": presenceMeta("1") });
+    first.handle.dispose();
+    first.handle.dispose();
+    server.push(join, "presence_diff", { joins: { b: metas("b") }, leaves: {} });
+    expect(first.online).toEqual([["a"]]);
+    expect(late.online.at(-1)).toEqual(["a", "b"]);
+    expect(leave).not.toHaveBeenCalled();
 
-    const handleB = connectFleetPresence("team-shared", {
-      onOnlineIds: (ids) => seenB.push(ids),
-      onStatus: (s) => statusesB.push(s),
-    });
-
-    expect(channelSpy).toHaveBeenCalledTimes(1);
-    expect(statusesB).toEqual(["live"]);
-    expect(seenB).toEqual([new Set(["inst-1"])]);
-
-    handleA.dispose();
-    expect(channel.leaveCalls()).toBe(0);
-
-    channel.handlers.get("presence_diff")?.({ joins: { "inst-2": presenceMeta("2") }, leaves: {} });
-    expect(seenA).toHaveLength(1);
-    expect(seenB.at(-1)).toEqual(new Set(["inst-1", "inst-2"]));
-
-    handleB.dispose();
-    expect(channel.leaveCalls()).toBe(1);
+    late.handle.dispose();
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(server.received.filter((message) => message.event === "phx_join")).toHaveLength(1);
   });
 
-  it("recreates the shared topic when the portal socket is replaced after disconnect", () => {
-    const firstManaged = sharedPortalSocket();
-    const firstChannel = makeFakeChannel();
-    vi.spyOn(firstManaged.socket, "isConnected").mockReturnValue(true);
-    vi.spyOn(firstManaged.socket, "channel").mockReturnValue(firstChannel as never);
-    vi.spyOn(firstManaged.socket, "disconnect").mockImplementation(() => undefined);
-
-    const handleA = connectFleetPresence("team-swap", {
-      onOnlineIds: () => undefined,
-      onStatus: () => undefined,
-    });
-
+  it("moves to a new channel when the shared socket is replaced, out of reach of stale handles", async () => {
+    const leave = vi.spyOn(Channel.prototype, "leave");
+    const stale = subscribe("replaced");
+    goLive(await server.next("phx_join"), "a");
     disconnectSharedPortalSocket();
 
-    const secondManaged = sharedPortalSocket();
-    const secondChannel = makeFakeChannel();
-    vi.spyOn(secondManaged.socket, "isConnected").mockReturnValue(true);
-    const secondChannelSpy = vi.spyOn(secondManaged.socket, "channel").mockReturnValue(secondChannel as never);
+    const fresh = subscribe("replaced");
+    expect(leave).toHaveBeenCalledTimes(1);
+    const join = await server.next("phx_join");
+    goLive(join, "b");
+    expect(fresh.online).toEqual([["b"]]);
 
-    const handleB = connectFleetPresence("team-swap", {
-      onOnlineIds: () => undefined,
-      onStatus: () => undefined,
-    });
-
-    expect(firstChannel.leaveCalls()).toBe(1);
-    expect(secondChannelSpy).toHaveBeenCalledTimes(1);
-    expect(secondChannel.joinCalls()).toBe(1);
-
-    handleA.dispose();
-    expect(secondChannel.leaveCalls()).toBe(0);
-    handleB.dispose();
-    expect(secondChannel.leaveCalls()).toBe(1);
+    stale.handle.dispose();
+    expect(leave).toHaveBeenCalledTimes(1);
+    fresh.handle.dispose();
+    expect(leave).toHaveBeenCalledTimes(2);
   });
 });

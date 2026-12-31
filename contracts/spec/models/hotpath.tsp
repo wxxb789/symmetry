@@ -13,7 +13,7 @@ model InstanceRevokeRequest {
 model PosterAuthorizationRequest {
   provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   actor: string;
 }
 
@@ -21,16 +21,9 @@ model PosterAuthorizationRequest {
 model VcsCustodyAttestationRequest {
   provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   principal: string;
-  @minLength(1)
-  @maxLength(256)
-  credential_fingerprint: string;
-  isolated_vcs_provider: "github" | "azure_devops" | null;
-  @maxLength(256)
-  isolated_vcs_principal?: string | null;
-  @maxLength(256)
-  isolated_vcs_credential_fingerprint?: string | null;
+  credential_fingerprint: Sha256Hex;
   isolated_vcs_custody_verified?: boolean;
 }
 
@@ -321,11 +314,16 @@ model SwitchAgentRequest {
 
 @jsonSchema
 model GddHumanGrantRequest {
+  @minLength(8)
+  @maxLength(255)
+  action_key: string;
+  provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(64)
-  action: string;
-  @maxProperties(256)
-  context?: unknown;
+  @maxLength(255)
+  destination_repo: string;
+  @minLength(1)
+  @maxLength(255)
+  target_branch: string;
   @minLength(1)
   @maxLength(128)
   client_command_id?: string;
@@ -372,13 +370,32 @@ model SwitchResumedRequest {
   native_session_id: string;
 }
 
+model RelayManifestEntry {
+  @minLength(1)
+  @maxLength(4096)
+  path: string;
+  mode: "100644" | "100755";
+  blob_oid: GitOid;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  size: int64;
+}
+
+/** The immutable blob list of a staged snapshot-relay candidate. */
+model RelayManifest {
+  @maxItems(20000)
+  entries: RelayManifestEntry[];
+  @minValue(0)
+  @maxValue(9007199254740991)
+  total_bytes: int64;
+}
+
 @jsonSchema
 model RelayStageRequest {
   candidate_oid: GitOid;
   file_manifest_sha256: Sha256Hex;
   target_instance_id: Uuid;
-  @maxProperties(1024)
-  manifest?: unknown;
+  manifest: RelayManifest;
   @maxItems(512)
   excluded_paths?: string[];
   @minValue(1)

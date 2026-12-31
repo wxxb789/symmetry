@@ -35,10 +35,6 @@ type rawJSONField struct {
 	value      rawJSONNode
 }
 
-func scrubJSONValue(raw []byte, registry *Registry) ([]byte, ScrubStats) {
-	return scrubJSON(raw, registry, true)
-}
-
 // scrubStructuredPayload enforces MaxStructuredFieldBytes on the entire
 // structured field payload directly (non-envelope mode).
 func scrubStructuredPayload(raw []byte, registry *Registry) ([]byte, ScrubStats) {

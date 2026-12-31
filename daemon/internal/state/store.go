@@ -19,8 +19,8 @@ import (
 	"modernc.org/sqlite"
 )
 
-// ErrReceiptConflict reports a differing body for an already stored transition.
-var ErrReceiptConflict = errors.New("recovery receipt body conflicts with the stored body")
+// ErrReceiptConflict reports a differing body for an already journaled receipt.
+var ErrReceiptConflict = errors.New("receipt body conflicts with the journaled body")
 
 // ErrOutboxConflict reports a reused effect id with a different kind or payload.
 var ErrOutboxConflict = errors.New("outbox id was reused for a different effect")
@@ -35,8 +35,8 @@ var ErrCheckpointBusy = errors.New("wal checkpoint is blocked by active readers"
 // enrollment-scoped state after the active enrollment was switched.
 var ErrEnrollmentScopeMismatch = errors.New("state: enrollment scope no longer matches active enrollment")
 
-// ErrOutboxScrubberRequired reports an attempt to persist outbox bytes without
-// a mandatory scrubbing boundary attached to the store.
+// ErrOutboxScrubberRequired reports an attempt to scrub or persist outbox bytes
+// without a mandatory scrubbing boundary attached to the store.
 var ErrOutboxScrubberRequired = errors.New("state: outbox scrubber boundary is required")
 
 // OutboxScrubber transforms a raw outbox payload before SQLite persistence.
@@ -96,22 +96,29 @@ type Store struct {
 	outboxScrubber OutboxScrubber
 }
 
-// SetOutboxScrubber binds a mandatory pre-persistence scrubber to this store.
-// When set, EnqueueOutbox routes every payload through it before writing.
+// SetOutboxScrubber binds the one scrubber of outbox payloads to this store.
+// Every outbox insertion fails closed until it is bound.
 func (s *Store) SetOutboxScrubber(fn OutboxScrubber) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.outboxScrubber = fn
 }
 
-// BoundEnrollmentScope returns the enrollment scope pinned on this store, if any.
-func (s *Store) BoundEnrollmentScope() string {
+// ScrubOutbox returns the bytes of payload that may be journaled and sent.
+// Callers scrub once and pass the result to an EnqueuePreScrubbed method, so
+// the journaled bytes are the sent bytes.
+func (s *Store) ScrubOutbox(payload []byte) ([]byte, error) {
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.boundScope
+	scrub := s.outboxScrubber
+	s.writeMu.Unlock()
+	if scrub == nil {
+		return nil, ErrOutboxScrubberRequired
+	}
+	return scrub(payload)
 }
 
-// Open creates or opens the state database and applies its schema.
+// Open creates or opens the state database. A database with another schema
+// fails closed with ErrSchemaMismatch before any table or row is changed.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("state path is required")
@@ -136,11 +143,26 @@ func Open(path string) (*Store, error) {
 	readDB.SetMaxOpenConns(4)
 
 	store := &Store{path: path, writeDB: writeDB, readDB: readDB}
-	if err := store.applySchema(context.Background()); err != nil {
+	if err := retryBusy(func() error { return store.applySchema(context.Background()) }); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
 	return store, nil
+}
+
+// retryBusy repeats open while SQLite reports the database locked. Switching a
+// new database to WAL fails at once, without consulting busy_timeout, when
+// another process is opening it at the same moment.
+func retryBusy(open func() error) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := open()
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqliteCodeBusy || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // Path returns the database file path.
@@ -182,36 +204,16 @@ func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var previousScope, previousInstanceID, previousControlURL string
-	var hadEnrollment bool
-	err = tx.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
-		Scan(&previousScope, &previousInstanceID, &previousControlURL)
-	if err == nil {
-		hadEnrollment = true
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	var previousScope string
+	err = tx.QueryRowContext(ctx, `SELECT scope FROM enrollment WHERE id = 1`).Scan(&previousScope)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read previous enrollment scope: %w", classify(err))
 	}
-
-	effectivePrevious := previousScope
-	if effectivePrevious == "" && hadEnrollment {
-		effectivePrevious = EnrollmentScope(previousControlURL, previousInstanceID)
-	}
-
-	// Purge dependent tables whenever the enrollment changes OR when upgrading
-	// from a legacy unscoped (scope == '') row whose identity differs (or on any
-	// replacement enrollment with unscoped legacy data).
-	if hadEnrollment && (previousScope == "" || effectivePrevious != scope) && effectivePrevious != scope {
+	// A replacement enrollment never inherits the previous namespace's rows.
+	if previousScope != scope {
 		for _, table := range enrollmentScopedTables {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 				return fmt.Errorf("clear foreign enrollment state in %s: %w", table, classify(err))
-			}
-		}
-	} else if !hadEnrollment {
-		// Ensure any orphaned legacy rows from an empty enrollment table cannot
-		// survive into a brand-new enrollment.
-		for _, table := range enrollmentScopedTables {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-				return fmt.Errorf("clear orphaned enrollment state in %s: %w", table, classify(err))
 			}
 		}
 	}
@@ -280,51 +282,9 @@ FROM enrollment WHERE id = 1`)
 	return &enrollment, nil
 }
 
-// EnqueueOutbox inserts an external effect exactly once by id. It fails closed
-// unless an OutboxScrubber boundary is attached to the store so raw bytes can
-// never bypass scrubbing into SQLite.
-func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	if s.outboxScrubber == nil {
-		return fmt.Errorf("enqueue outbox %s: %w", id, ErrOutboxScrubberRequired)
-	}
-	scrubbed, err := s.outboxScrubber(payload)
-	if err != nil {
-		return fmt.Errorf("scrub outbox %s: %w", id, err)
-	}
-	payload = scrubbed
-
-	result, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO outbox (id, kind, payload, created_at)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
-	if err != nil {
-		return fmt.Errorf("enqueue outbox %s: %w", id, classify(err))
-	}
-
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if inserted == 0 {
-		var existingKind string
-		var existingPayload []byte
-		if err := s.writeDB.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, id).
-			Scan(&existingKind, &existingPayload); err != nil {
-			return fmt.Errorf("read conflicting outbox %s: %w", id, classify(err))
-		}
-		if existingKind != kind || !bytes.Equal(existingPayload, payload) {
-			return fmt.Errorf("%w: %s", ErrOutboxConflict, id)
-		}
-	}
-	return nil
-}
-
-// EnqueuePreScrubbedOutbox persists one already-scrubbed payload without
-// re-scrubbing so the journaled bytes stay byte-for-byte identical to the body
-// sent on the initial HTTP attempt and on replay.
+// EnqueuePreScrubbedOutbox inserts one external effect exactly once by id. It
+// takes the bytes ScrubOutbox returned and never re-scrubs them, so the
+// journaled bytes stay identical to the body sent initially and on replay.
 func (s *Store) EnqueuePreScrubbedOutbox(ctx context.Context, item OutboxItem) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -408,36 +368,6 @@ func (s *Store) ReplaceTurnOutbox(ctx context.Context, refusedID string, fallbac
 	})
 }
 
-// PendingOutbox lists unacknowledged effects in durable append order.
-func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
-	return s.PendingOutboxAfter(ctx, 0, limit)
-}
-
-// PendingOutboxByKindPrefix lists up to limit unacknowledged effects whose `kind` starts
-// with prefix, filtered in SQL BEFORE LIMIT so unrelated older rows can never mask them.
-func (s *Store) PendingOutboxByKindPrefix(ctx context.Context, prefix string, limit int) ([]OutboxItem, error) {
-	return s.PendingOutboxByKindPrefixAfter(ctx, prefix, 0, limit)
-}
-
-// PendingOutboxByKindPrefixAfter lists up to limit unacknowledged effects whose `kind`
-// starts with prefix strictly after the sequence cursor,
-// allowing callers to paginate past deferred/transiently failing rows without head-of-line blocking.
-func (s *Store) PendingOutboxByKindPrefixAfter(ctx context.Context, prefix string, afterSeq int64, limit int) ([]OutboxItem, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.readDB.QueryContext(ctx, `
-SELECT seq, id, kind, payload, created_at, attempts
-FROM outbox
-WHERE acked_at IS NULL AND seq > ? AND kind >= ? AND kind < ?
-ORDER BY seq LIMIT ?`, afterSeq, prefix, prefix+"\xff", limit)
-	if err != nil {
-		return nil, classify(err)
-	}
-	defer rows.Close()
-	return scanOutboxRows(rows)
-}
-
 func scanOutboxRows(rows *sql.Rows) ([]OutboxItem, error) {
 	var items []OutboxItem
 	for rows.Next() {
@@ -519,47 +449,6 @@ func (s *Store) Checkpoint(ctx context.Context) (CheckpointResult, error) {
 	return result, nil
 }
 
-// StoreRecoveryReceipt persists a terminal replay body exactly once.
-func (s *Store) StoreRecoveryReceipt(ctx context.Context, runID, transitionID string, body []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	tx, err := s.writeDB.BeginTx(ctx, nil)
-	if err != nil {
-		return classify(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var existing []byte
-	err = tx.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&existing)
-	switch {
-	case err == nil:
-		if !bytes.Equal(existing, body) {
-			return ErrReceiptConflict
-		}
-		return nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return classify(err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO recovery_receipts (run_id, transition_id, body, accepted_at) VALUES (?, ?, ?, ?)`,
-		runID, transitionID, body, formatTime(time.Now().UTC())); err != nil {
-		return classify(err)
-	}
-	return classify(tx.Commit())
-}
-
-// RecoveryReceipt loads one stored terminal replay body.
-func (s *Store) RecoveryReceipt(ctx context.Context, runID, transitionID string) ([]byte, error) {
-	var body []byte
-	err := s.readDB.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&body)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return body, classify(err)
-}
-
 // SetMetaValue persists one daemon-local setting that is not collector state.
 func (s *Store) SetMetaValue(ctx context.Context, key, value string) error {
 	s.writeMu.Lock()
@@ -582,15 +471,12 @@ func (s *Store) MetaValue(ctx context.Context, key string) (string, bool, error)
 	return value, err == nil, classify(err)
 }
 
-// JournalMode reports the active SQLite journal mode.
-func (s *Store) JournalMode(ctx context.Context) (string, error) {
-	var mode string
-	err := s.writeDB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
-	return mode, err
-}
+// timeLayout is RFC 3339 with a fixed-width fraction, so that ordering the text
+// columns orders the instants. RFC3339Nano trims zeros and does not.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func formatTime(value time.Time) string {
-	return value.UTC().Format(time.RFC3339Nano)
+	return value.UTC().Format(timeLayout)
 }
 
 // formatOptionalTime writes the empty marker for a zero time so optional
@@ -610,7 +496,10 @@ func parseTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-const sqliteCodeFull = 13
+const (
+	sqliteCodeBusy = 5
+	sqliteCodeFull = 13
+)
 
 // classify surfaces SQLITE_FULL (including extended codes) as ErrDiskFull so a running
 // daemon can pause effects instead of retrying into the same exhausted database.

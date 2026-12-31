@@ -18,7 +18,8 @@ model RoomPlanItem {
 }
 
 model RoomDriverProjection {
-  user_id: Uuid;
+  /** Null when the Task has no driver; the revision and mode fences still apply. */
+  user_id: Uuid | null;
   @minValue(1)
   @maxValue(9007199254740991)
   revision: int64;
@@ -581,54 +582,7 @@ model RunCommandApproveToolPayload {
   resolved_by_user_id: Uuid;
 }
 
-model RunCommandSteer {
-  schema_version: "symmetry.v2.run_command";
-  run_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  command_seq: int64;
-  kind: "steer";
-  @minValue(1)
-  @maxValue(9007199254740991)
-  covered_room_seq: int64;
-  payload: RunCommandSteerPayload;
-}
-
-model RunCommandAbort {
-  schema_version: "symmetry.v2.run_command";
-  run_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  command_seq: int64;
-  kind: "abort";
-  @minValue(1)
-  @maxValue(9007199254740991)
-  covered_room_seq?: int64 | null;
-  payload: RunCommandAbortPayload;
-}
-
-model RunCommandApproveTool {
-  schema_version: "symmetry.v2.run_command";
-  run_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  command_seq: int64;
-  kind: "approve_tool";
-  @minValue(1)
-  @maxValue(9007199254740991)
-  covered_room_seq?: int64 | null;
-  payload: RunCommandApproveToolPayload;
-}
-
-@jsonSchema
-union RunCommand {
-  steer: RunCommandSteer,
-  abort: RunCommandAbort,
-  approve_tool: RunCommandApproveTool,
-}
-
 model RunCommandFrameSteer {
-  schema_version?: "symmetry.v2.run_command";
   id: Uuid;
   run_id: Uuid;
   @minValue(1)
@@ -642,7 +596,6 @@ model RunCommandFrameSteer {
 }
 
 model RunCommandFrameAbort {
-  schema_version?: "symmetry.v2.run_command";
   id: Uuid;
   run_id: Uuid;
   @minValue(1)
@@ -656,7 +609,6 @@ model RunCommandFrameAbort {
 }
 
 model RunCommandFrameApproveTool {
-  schema_version?: "symmetry.v2.run_command";
   id: Uuid;
   run_id: Uuid;
   @minValue(1)

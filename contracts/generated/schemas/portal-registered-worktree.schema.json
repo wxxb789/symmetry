@@ -34,7 +34,9 @@
   },
   "required": [
     "worktree_id",
-    "local_worktree_id"
+    "local_worktree_id",
+    "display_path",
+    "reported_at"
   ],
   "additionalProperties": false
 }

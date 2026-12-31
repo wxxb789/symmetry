@@ -16,6 +16,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/gdd"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 	"github.com/wxxb789/symmetry/daemon/internal/supervise"
@@ -333,7 +334,7 @@ func executeAdmittedReadOnlyStage(
 	rt *daemonRuntime,
 	deps automationDeps,
 	sr control.PendingGddStageRequest,
-	admittedRun *control.AdmittedRun,
+	run *execution.Run,
 	intent *control.GddIntentProjection,
 	workDir string,
 	binding gddStageBinding,
@@ -344,7 +345,7 @@ func executeAdmittedReadOnlyStage(
 		return errors.Join(cause, submitErr), gddStageFailed
 	}
 
-	checkout, err := gdd.Materialize(ctx, deps.runner, workDir, admittedRun.RunID, binding.SubjectOID)
+	checkout, err := gdd.Materialize(ctx, deps.runner, workDir, run.RunID, binding.SubjectOID)
 	if err != nil {
 		return failWith(nil, err)
 	}
@@ -372,8 +373,9 @@ func executeAdmittedReadOnlyStage(
 		binding.CheckPolicyPath = frozenPolicyPath
 	}
 
+	// The review or gate command is the Run's one process tree.
 	runRO := func(callCtx context.Context, extraEnv []string, name string, args ...string) ([]byte, error) {
-		return checkout.RunReadOnlyWithEnv(callCtx, binding.SubjectOID, extraEnv, name, args...)
+		return checkout.RunReadOnlyWithEnv(callCtx, binding.SubjectOID, stageRunner{run}, extraEnv, name, args...)
 	}
 	var stageReceipt map[string]any
 	if sr.Stage == "review" {
@@ -413,7 +415,7 @@ func executeAdmittedReadOnlyStage(
 		"state":              gdd.StateSucceeded,
 		"remote_receipt":     stageReceipt,
 	}
-	return submitDurableStageReceipt(ctx, rt, intent.ActionKey, receipt, admittedRun)
+	return submitDurableStageReceipt(ctx, rt, intent.ActionKey, receipt, run.AdmittedRun)
 }
 
 // freezePolicyInScratch writes the already-verified policy bytes into a private read-only
@@ -526,7 +528,7 @@ func sanitizeStageFailureSummary(stage string, err error) string {
 }
 
 // buildConfiguredReviewExec runs the operator-configured review CLI strictly inside
-// `checkout.RunReadOnly` after verifying the frozen policy & bundle binding, and parses
+// `checkout.RunReadOnlyWithEnv` after verifying the frozen policy & bundle binding, and parses
 // its structured JSON verdict (requiring `verdict == "approved"` for positive acceptance).
 func buildConfiguredReviewExec(argv []string) func(ctx context.Context, runRO gddReadOnlyExec, roPath string, binding gddStageBinding) (map[string]any, error) {
 	return func(ctx context.Context, runRO gddReadOnlyExec, _ string, binding gddStageBinding) (map[string]any, error) {
@@ -556,7 +558,7 @@ func buildConfiguredReviewExec(argv []string) func(ctx context.Context, runRO gd
 }
 
 // buildConfiguredGateExec runs the operator-configured gate check CLI strictly inside
-// `checkout.RunReadOnly` and records pass only when the command exits 0.
+// `checkout.RunReadOnlyWithEnv` and records pass only when the command exits 0.
 // P1-01: When the gate JSON specifies `passed: false` and omits `outcome`, set
 // `outcome: "failed"` (NEVER defaulting to `"passed"`!) and return an error so a failing
 // gate verdict can never settle as succeeded!
@@ -624,118 +626,101 @@ func buildAllowlistedStageReceipt(parsed map[string]any, binding gddStageBinding
 	return compact
 }
 
-// treeExecRunner executes commands inside a real OS-supervised `supervise.Run`
-// (Windows Job Object / Linux process group) so every descendant is proven stopped
-// before returning (P1-01).
+// treeExecRunner executes a stage's git and provider plumbing inside a real
+// OS-supervised `supervise.Run` (Windows Job Object / Linux process group) so
+// every descendant is proven stopped before returning (P1-01).
 type treeExecRunner struct{}
 
-func (treeExecRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	return (treeExecRunner{}).RunWithEnv(ctx, dir, nil, nil, name, args...)
+func (t treeExecRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	return t.run(ctx, dir, nil, nil, false, name, args)
 }
 
-func (treeExecRunner) RunWithStdin(ctx context.Context, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	return (treeExecRunner{}).RunWithEnv(ctx, dir, nil, stdin, name, args...)
+func (t treeExecRunner) RunWithStdin(ctx context.Context, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	return t.run(ctx, dir, nil, stdin, false, name, args)
 }
 
-func (treeExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	out, _, err := runSupervisedCommandTree(ctx, dir, env, stdin, name, args...)
-	return out, err
+// RunWithEnv is the publication path: env is built by the caller (e.g. the
+// Poster's pinned GH_TOKEN), so its VCS credentials are kept.
+func (t treeExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	return t.run(ctx, dir, env, stdin, true, name, args)
 }
 
-func runSupervisedCommandTree(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, string, error) {
+func (treeExecRunner) run(ctx context.Context, dir string, env []string, stdin io.Reader, publication bool, name string, args []string) ([]byte, error) {
+	command, err := stageCommand(dir, env, stdin, publication, name, args)
+	if err != nil {
+		return nil, err
+	}
+	outcome, runErr := supervise.Run(ctx, supervise.Plan{Command: command})
+	return stageOutput(name, outcome, runErr)
+}
+
+// stageRunner launches a readonly stage's review or gate command as the Run's
+// Supervised Run. That command executes agent-written code, so it never gets
+// VCS credentials, whatever env it is given.
+type stageRunner struct{ run *execution.Run }
+
+func (r stageRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	command, err := stageCommand(dir, env, stdin, false, name, args)
+	if err != nil {
+		return nil, err
+	}
+	exit, runErr := r.run.Supervise(ctx, execution.Process{Plan: supervise.Plan{Command: command}})
+	return stageOutput(name, exit.Outcome, runErr)
+}
+
+func stageCommand(dir string, env []string, stdin io.Reader, publication bool, name string, args []string) (supervise.Command, error) {
 	resolved, err := exec.LookPath(name)
 	if err != nil {
-		return nil, "", fmt.Errorf("resolve %s: %w", name, err)
+		return supervise.Command{}, fmt.Errorf("resolve %s: %w", name, err)
 	}
 	policy := supervise.EnvPolicy{
-		Extra: []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
+		PreserveAmbientVCS: publication,
+		Extra:              []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
 	}
-	baseEnv := env
-	if baseEnv != nil {
-		// Explicit caller-provided env (e.g. GDD Poster's pinned GH_TOKEN or
-		// isolated Git push env) must not have its intentional VCS auth stripped.
-		policy.PreserveAmbientVCS = true
-	} else {
-		baseEnv = os.Environ()
+	if env == nil {
+		env = os.Environ()
 	}
-	childEnv, envErr := supervise.BuildEnv(baseEnv, policy)
-	if envErr != nil {
-		return nil, "", envErr
+	childEnv, err := supervise.BuildEnv(env, policy)
+	if err != nil {
+		return supervise.Command{}, err
 	}
-	outcome, runErr := supervise.Run(ctx, supervise.Plan{Command: supervise.Command{
-		Path:      resolved,
-		Args:      args,
-		Dir:       dir,
-		Env:       childEnv,
-		Stdin:     stdin,
-		Stream:    true,
-		StopGrace: launchStopGrace,
-	}})
+	return supervise.Command{Path: resolved, Args: args, Dir: dir, Env: childEnv, Stdin: stdin, Stream: true}, nil
+}
+
+func stageOutput(name string, outcome supervise.Outcome, runErr error) ([]byte, error) {
 	if runErr != nil {
-		return nil, "", errors.Join(runErr, fmt.Errorf("start %s tree", name))
+		return nil, errors.Join(runErr, fmt.Errorf("run %s tree", name))
 	}
 	if outcome.ExitErr != nil {
 		message := strings.TrimSpace(string(outcome.Stderr))
 		if len(message) > 512 {
 			message = message[:512]
 		}
-		return nil, outcome.Proof.OSMechanism, fmt.Errorf("%s failed: %w: %s", name, outcome.ExitErr, message)
+		return nil, fmt.Errorf("%s failed: %w: %s", name, outcome.ExitErr, message)
 	}
-	return outcome.Stdout, outcome.Proof.OSMechanism, nil
+	return outcome.Stdout, nil
 }
 
-// runWriterStageTree executes the real configured writer-stage command (`implement` /
-// `simplify`) inside a real `supervise.Run` process tree and obtains a real OS-proven
-// stop mechanism from that exact writer process tree via `supervise.Run`.
-// P1-01: FAILS CLOSED if no real writer command is configured — NEVER running `true` or
-// `cmd.exe /c exit 0` as a fake stop-probe!
-func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (string, int, error) {
+// writerStagePlan is the supervised process of one writer stage. It registers
+// the child as the Run's live control consumer so `Pause & Take Over` aborts
+// THIS process tree (P1).
+func writerStagePlan(stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (supervise.Plan, error) {
 	if len(writerCmd) == 0 || strings.TrimSpace(writerCmd[0]) == "" {
-		return "", 0, fmt.Errorf("gdd writer stage %q executor command is not configured; refusing fake stop-probe", stage)
+		return supervise.Plan{}, fmt.Errorf("gdd writer stage %q executor command is not configured; refusing fake stop-probe", stage)
 	}
-	name := writerCmd[0]
-	args := writerCmd[1:]
-	resolved, err := exec.LookPath(name)
+	resolved, err := exec.LookPath(writerCmd[0])
 	if err != nil {
-		return "", 0, fmt.Errorf("resolve writer stage %q command %s: %w", stage, name, err)
+		return supervise.Plan{}, fmt.Errorf("resolve writer stage %q command %s: %w", stage, writerCmd[0], err)
 	}
 	childEnv, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{})
 	if err != nil {
-		return "", 0, err
+		return supervise.Plan{}, err
 	}
-	outcome, runErr := supervise.Run(ctx, supervise.Plan{
-		Command: supervise.Command{
-			Path:      resolved,
-			Args:      args,
-			Dir:       workDir,
-			Env:       childEnv,
-			StopGrace: launchStopGrace,
-		},
+	return supervise.Plan{
+		Command: supervise.Command{Path: resolved, Args: writerCmd[1:], Dir: workDir, Env: childEnv},
 		OnStarted: func(_ context.Context, handle *supervise.Handle) error {
-			// P1: Register the admitted GDD writer as the live supervised control
-			// consumer for its run so `Pause & Take Over` aborts THIS process tree.
-			if sink != nil && runID != "" {
-				sink.RegisterSessionControl(runID, "", handle.Tree())
-			}
+			sink.RegisterSessionControl(runID, "", handle.Tree())
 			return nil
 		},
-	})
-	if sink != nil {
-		sink.UnregisterSessionControl(runID)
-	}
-	var mechanism string
-	if outcome.Proof.Proven {
-		mechanism = outcome.Proof.OSMechanism
-	}
-	pid := outcome.Proof.Pid
-	if pid == 0 {
-		pid = outcome.Pid
-	}
-	if runErr != nil {
-		return mechanism, pid, runErr
-	}
-	if outcome.ExitErr != nil {
-		return mechanism, pid, outcome.ExitErr
-	}
-	return mechanism, pid, nil
+	}, nil
 }

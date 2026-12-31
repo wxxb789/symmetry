@@ -8,7 +8,9 @@
     },
     "revisions": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalMemoryRevision"
+      },
       "maxItems": 200
     },
     "has_more": {
@@ -29,7 +31,119 @@
   "required": [
     "note_id",
     "revisions",
-    "has_more"
+    "has_more",
+    "next_cursor"
   ],
+  "$defs": {
+    "PortalMemoryRevision": {
+      "type": "object",
+      "properties": {
+        "revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "revision": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "title": {
+          "type": "string"
+        },
+        "summary_line": {
+          "type": "string"
+        },
+        "body_markdown": {
+          "type": "string"
+        },
+        "authored_by_kind": {
+          "type": "string"
+        },
+        "human_verified": {
+          "type": "boolean"
+        },
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "proposed"
+            },
+            {
+              "type": "string",
+              "const": "approved"
+            },
+            {
+              "type": "string",
+              "const": "rejected"
+            },
+            {
+              "type": "string",
+              "const": "superseded"
+            }
+          ]
+        },
+        "inserted_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortalMemoryCitation"
+          }
+        }
+      },
+      "required": [
+        "revision_id",
+        "revision",
+        "title",
+        "summary_line",
+        "body_markdown",
+        "authored_by_kind",
+        "human_verified",
+        "disposition",
+        "inserted_at",
+        "citations"
+      ],
+      "additionalProperties": false
+    },
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "PortalMemoryCitation": {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "turn_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "excerpt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "session_id",
+        "incarnation_seq",
+        "turn_seq",
+        "excerpt"
+      ],
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

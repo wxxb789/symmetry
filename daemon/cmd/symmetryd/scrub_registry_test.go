@@ -3,145 +3,90 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 )
 
-func TestScrubRegistryTTLAndRunPinning(t *testing.T) {
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	active := map[string]struct{}{"run-live": {}}
+// clockedRegistry has a manual clock and a mutable set of live runs.
+func clockedRegistry(active map[string]struct{}, lookupErr *error) (*scrubRegistry, *time.Time) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	registry := newScrubRegistry()
 	registry.now = func() time.Time { return now }
-	registry.activeRunIDs = func() (map[string]struct{}, error) { return active, nil }
-
-	registry.Record([]string{"rotated-unpinned"}, time.Minute)
-	registry.RecordForRun("run-live", []string{"pinned-live"}, time.Minute)
-	registry.RecordForRun("run-stopped", []string{"pinned-stopped"}, time.Minute)
-	if values := registry.ActiveValues(); len(values) != 3 {
-		t.Fatalf("registered values = %v", values)
-	}
-
-	now = now.Add(2 * time.Hour)
-	values := registry.ActiveValues()
-	if len(values) != 1 || values[0] != "pinned-live" {
-		t.Fatalf("expired values survived or live-run credential was evicted: %v", values)
-	}
-
-	delete(active, "run-live")
-	if values := registry.ActiveValues(); len(values) != 0 {
-		t.Fatalf("credential past TTL survived after its run stopped: %v", values)
-	}
-
-	registry.RecordForRun("run-stopped", []string{"recently-rotated"}, time.Hour)
-	if values := registry.ActiveValues(); len(values) != 1 || values[0] != "recently-rotated" {
-		t.Fatalf("recently rotated credential removed before its TTL: %v", values)
-	}
-	now = now.Add(2 * time.Hour)
-	if values := registry.ActiveValues(); len(values) != 0 {
-		t.Fatalf("stopped run credential survived TTL: %v", values)
-	}
-}
-
-func TestScrubRegistryFailsClosedOnLivenessError(t *testing.T) {
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	var livenessErr error
-	registry := newScrubRegistry()
-	registry.now = func() time.Time { return now }
-	registry.activeRunIDs = func() (map[string]struct{}, error) {
-		if livenessErr != nil {
-			return nil, livenessErr
+	registry.bindActiveRunIDs(func() (map[string]struct{}, error) {
+		if lookupErr != nil && *lookupErr != nil {
+			return nil, *lookupErr
 		}
-		return map[string]struct{}{"run-live": {}}, nil
-	}
-	registry.RecordForRun("run-live", []string{"pinned_secret_must_survive_db_err"}, time.Minute)
-	registry.Record([]string{"expired_unpinned_secret"}, time.Minute)
-
-	now = now.Add(2 * time.Hour)
-	livenessErr = errors.New("sqlite read failure")
-	values := registry.ActiveValues()
-	if len(values) != 2 {
-		t.Fatalf("fail-closed pruning evicted values: %v", values)
-	}
+		return active, nil
+	})
+	return registry, &now
 }
 
-func TestScrubRegistrySharedCredentialRetainsEveryRunReference(t *testing.T) {
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	active := map[string]struct{}{"run-a": {}, "run-b": {}}
-	registry := newScrubRegistry()
-	registry.now = func() time.Time { return now }
-	registry.activeRunIDs = func() (map[string]struct{}, error) { return active, nil }
+func TestSecretsExpireUnlessAReferencingRunIsActive(t *testing.T) {
+	t.Parallel()
+	active := map[string]struct{}{"run-b": {}}
+	registry, now := clockedRegistry(active, nil)
+	registry.Record([]string{"unpinned", "renewed"}, time.Hour)
+	registry.RecordForRun("run-a", []string{"shared"}, time.Hour)
+	registry.RecordForRun("run-b", []string{"shared"}, time.Hour)
+	*now = now.Add(50 * time.Minute)
+	registry.Record([]string{"renewed"}, time.Hour)
+	*now = now.Add(20 * time.Minute)
 
-	registry.RecordForRun("run-a", []string{"shared_team_secret_ab"}, time.Minute)
-	registry.RecordForRun("run-b", []string{"shared_team_secret_ab"}, time.Minute)
+	if got, want := registry.ActiveValues(), []string{"renewed", "shared"}; !slices.Equal(got, want) {
+		t.Fatalf("after expiry = %v, want %v", got, want)
+	}
 	delete(active, "run-b")
-	now = now.Add(2 * time.Hour)
-	values := registry.ActiveValues()
-	if len(values) != 1 || values[0] != "shared_team_secret_ab" {
-		t.Fatalf("shared credential evicted while run-a is live: %v", values)
+	if got, want := registry.ActiveValues(), []string{"renewed"}; !slices.Equal(got, want) {
+		t.Fatalf("after the run ended = %v, want %v", got, want)
 	}
 }
 
-func TestScrubRegistryCapKeepsActiveRunsAndNewestInactive(t *testing.T) {
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	active := map[string]struct{}{"run-active": {}}
-	registry := newScrubRegistry()
-	registry.now = func() time.Time { return now }
-	registry.activeRunIDs = func() (map[string]struct{}, error) { return active, nil }
-
-	registry.RecordForRun("run-active", []string{"active_secret"}, 24*time.Hour)
-	overflow := teamScrubRegistryMaxValues + 32
-	for index := range overflow {
-		now = now.Add(time.Millisecond)
-		registry.Record([]string{fmt.Sprintf("inactive_secret_%05d", index)}, 24*time.Hour)
-	}
-	values := registry.ActiveValues()
-	if len(values) > teamScrubRegistryMaxValues {
-		t.Fatalf("registry kept %d values over the cap", len(values))
-	}
-	foundActive := false
-	for _, value := range values {
-		if value == "active_secret" {
-			foundActive = true
-		}
-	}
-	if !foundActive {
-		t.Fatal("cap eviction dropped a live-run credential")
-	}
-	newest := fmt.Sprintf("inactive_secret_%05d", overflow-1)
-	oldest := "inactive_secret_00000"
-	hasNewest, hasOldest := false, false
-	for _, value := range values {
-		if value == newest {
-			hasNewest = true
-		}
-		if value == oldest {
-			hasOldest = true
-		}
-	}
-	if !hasNewest || hasOldest {
-		t.Fatalf("cap kept newest=%v oldest=%v", hasNewest, hasOldest)
+func TestSecretsAreNotEvictedWhenLivenessIsUnknown(t *testing.T) {
+	t.Parallel()
+	var lookupErr error
+	registry, now := clockedRegistry(nil, &lookupErr)
+	registry.RecordForRun("run-a", []string{"secret"}, time.Hour)
+	*now = now.Add(2 * time.Hour)
+	lookupErr = errors.New("database busy")
+	if got := registry.ActiveValues(); !slices.Equal(got, []string{"secret"}) {
+		t.Fatalf("values = %v", got)
 	}
 }
 
-func TestScrubRegistryConcurrentUpdatesPreserveEveryCredential(t *testing.T) {
-	registry := newScrubRegistry()
-	const workers = 64
-	var group sync.WaitGroup
-	for index := range workers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			registry.RecordForRun(fmt.Sprintf("run-%02d", index), []string{fmt.Sprintf("opaque_team_secret_worker_%02d", index)}, time.Hour)
-		}()
+func TestOverCapacityEvictsTheOldestInactiveSecrets(t *testing.T) {
+	t.Parallel()
+	registry, now := clockedRegistry(map[string]struct{}{"run-a": {}}, nil)
+	registry.RecordForRun("run-a", []string{"pinned-oldest"}, time.Hour)
+	*now = now.Add(time.Second)
+	registry.Record([]string{"inactive-oldest"}, time.Hour)
+	*now = now.Add(time.Second)
+	batch := make([]string, teamScrubRegistryMaxValues-1)
+	for i := range batch {
+		batch[i] = fmt.Sprintf("value-%05d", i)
 	}
-	group.Wait()
+	registry.Record(batch, time.Hour)
 	values := registry.ActiveValues()
-	if len(values) != workers {
-		t.Fatalf("registry kept %d of %d concurrently registered credentials", len(values), workers)
+	if len(values) != teamScrubRegistryMaxValues || !slices.Contains(values, "pinned-oldest") ||
+		slices.Contains(values, "inactive-oldest") {
+		t.Fatalf("kept %d values, pinned=%v inactive-oldest=%v", len(values),
+			slices.Contains(values, "pinned-oldest"), slices.Contains(values, "inactive-oldest"))
 	}
-	registry.Purge()
-	if values := registry.ActiveValues(); len(values) != 0 {
-		t.Fatalf("purge left values: %v", values)
+}
+
+func TestConcurrentRecordsLoseNoSecret(t *testing.T) {
+	t.Parallel()
+	registry := newScrubRegistry()
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			registry.Record([]string{fmt.Sprint("secret-", i), "common"}, time.Hour)
+			registry.ActiveValues()
+		})
+	}
+	wg.Wait()
+	if got := len(registry.ActiveValues()); got != 33 {
+		t.Fatalf("kept %d of 33 secrets", got)
 	}
 }

@@ -19,12 +19,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @default_ttl_seconds 300
 
@@ -33,7 +32,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     candidate_oid = Params.get(attrs, :candidate_oid)
     manifest_sha = Params.get(attrs, :file_manifest_sha256)
     target_instance_id = Params.get(attrs, :target_instance_id)
-    manifest = Params.get(attrs, :manifest, %{})
+    manifest = Params.get(attrs, :manifest)
     excluded_paths = Params.get(attrs, :excluded_paths, [])
 
     cond do
@@ -46,14 +45,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not match?({:ok, _}, UUID.cast(target_instance_id)) ->
         {:error, :invalid_target_instance}
 
-      not is_map(manifest) ->
-        {:error, :invalid_manifest}
-
       true ->
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> worktree -> claim (New P2).
           {task, room} = Command.lock_task_and_room_by_task!(task_id)
-          Driver.authorize_task_member!(task, credential)
+          RoomAccess.authorize_task_member!(task, credential)
 
           if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
             Repo.rollback(:host_instance_mismatch)
@@ -64,7 +59,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
           # Staging requires no active writer holding the worktree claim on source instance.
           if Predicates.occupied?(source_instance_id, task.worktree_id) or
-               WriterLock.switch_fenced?(source_instance_id, task.worktree_id) do
+               Occupancy.switch_fenced?(source_instance_id, task.worktree_id) do
             Repo.rollback(:worktree_claimed)
           end
 
@@ -113,10 +108,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     result =
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
-        # Canonical lock ordering: task -> room -> transfer (New P2).
         {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-        Driver.authorize_task_member!(task, credential)
-        Driver.authorize_driver!(task, credential)
+        RoomAccess.authorize_task_member!(task, credential)
+        RoomAccess.authorize_driver!(task, credential)
         transfer = lock_transfer!(transfer_id)
 
         now = Clock.now()
@@ -326,13 +320,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
             room_ids =
               if is_binary(task_preview.worktree_id) and task_preview.worktree_id != "" do
-                WriterLock.lock_scope_for_worktree!(instance_id, task_preview.worktree_id, [task_id])
+                Occupancy.lock_scope!(instance_id, task_preview.worktree_id, [task_id])
               else
                 []
               end
 
             {task, room} = Command.lock_task_and_room_by_task!(task_id)
-            Driver.authorize_task_member!(task, credential)
+            RoomAccess.authorize_task_member!(task, credential)
 
             if task.host_instance_id != task_preview.host_instance_id or
                  task.worktree_id != task_preview.worktree_id do
@@ -363,7 +357,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               Repo.rollback(:ownership_lost)
             end
 
-            claim = WriterLock.lock!(instance_id, task.worktree_id)
+            claim = Occupancy.lock!(instance_id, task.worktree_id)
             authorize_diff_writer!(task.id, instance_id, claim, run_id, attrs)
             now = Clock.now()
 
@@ -388,7 +382,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               set: [diff_projection: diff_projection, updated_at: now]
             )
 
-            all_room_ids = Enum.uniq(room_ids ++ [room.id]) |> Enum.sort()
+            all_room_ids = (room_ids ++ [room.id]) |> Enum.uniq() |> Enum.sort()
             Enum.each(all_room_ids, &StateVersion.bump!/1)
 
             payload = %{
@@ -451,38 +445,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     verify_diff_fence!(run_row, lease, attrs)
 
-    # Fence PUT /tasks/:task_id/diff strictly to the locked active writer claim and the
-    # one wire claim_id. Never allow a missing/mismatched claim or post-release overwrite.
-    cond do
-      is_nil(claim) ->
-        Repo.rollback(:ownership_lost)
-
-      claim && not is_nil(claim.owner_run_id) ->
-        if claim.owner_run_id != run_id do
-          Repo.rollback(:ownership_lost)
-        end
-
-        verify_diff_claim_fence!(claim.owner_fence, run_row.claim_id)
-
-      claim && not is_nil(claim.fenced_until_stop_of_run_id) ->
-        if claim.fenced_until_stop_of_run_id != run_id do
-          Repo.rollback(:ownership_lost)
-        end
-
-        verify_diff_claim_fence!(claim.owner_fence, run_row.claim_id)
-
-      true ->
-        Repo.rollback(:ownership_lost)
-    end
-
-    :ok
-  end
-
-  defp verify_diff_claim_fence!(fence, expected_claim_id) do
-    claim_id = is_map(fence) && fence["claim_id"]
-    expected = UUID.string(expected_claim_id)
-
-    if not is_binary(claim_id) or claim_id == "" or claim_id != expected do
+    # Fence PUT /tasks/:task_id/diff strictly to the locked writer claim and the one wire
+    # claim_id. Never allow a missing/mismatched claim or a post-release overwrite.
+    if is_nil(claim) or not Occupancy.holds?(claim, run_id, UUID.string(run_row.claim_id)) do
       Repo.rollback(:ownership_lost)
     end
 
@@ -533,7 +498,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-      Driver.authorize_task_member!(task, credential)
+      RoomAccess.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
       now = Clock.now()
 
@@ -577,17 +542,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           lock_worktrees_sorted!(pairs)
 
           Enum.each(pairs, fn {inst_id, wt_id} ->
-            if WriterLock.reserved?(inst_id, wt_id, transfer.id), do: Repo.rollback(:worktree_claimed)
+            if Occupancy.reserved?(inst_id, wt_id, transfer.id), do: Repo.rollback(:worktree_claimed)
           end)
 
           Enum.each(pairs, fn {inst_id, wt_id} ->
-            claim = WriterLock.lock!(inst_id, wt_id)
-
-            if claim &&
-                 (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
-                    not is_nil(claim.fenced_until_stop_of_run_id)) do
-              Repo.rollback(:worktree_claimed)
-            end
+            Occupancy.require_unheld!(inst_id, wt_id)
           end)
 
           Repo.update_all(
@@ -640,7 +599,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-      Driver.authorize_task_member!(task, credential)
+      RoomAccess.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
       now = Clock.now()
 
@@ -702,7 +661,6 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   def reconcile_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
-  # Canonical lock ordering: task -> room -> transfer -> sorted worktrees -> sorted claims (R2 P1 & DB-order P2).
   @spec complete_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def complete_transfer(
         transfer_id,
@@ -717,7 +675,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
         {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-        Driver.authorize_task_member!(task, credential)
+        RoomAccess.authorize_task_member!(task, credential)
         transfer = lock_transfer!(transfer_id)
         now = Clock.now()
 
@@ -776,8 +734,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             # R2 Control snapshot P1 + R2 DB-order P2:
             # Lock BOTH existing parent `worktrees` rows in deterministic sorted UUID order
             # (min(src_id, dst_id), max(src_id, dst_id)) BEFORE checking/locking `worktree_claims`.
-            # Because `Worktrees.claim/2` (through `WriterLock.acquire!/4`) and
-            # `Admission.admit_next/3` also lock the parent `worktrees` row before
+            # Because `Admission.admit_next/3` and the daemon release paths also lock the parent `worktrees` row before
             # reading/inserting a claim:
             #   1) An absent claim row is fenced against concurrent first-writer insertion; and
             #   2) Opposite-direction transfers (A -> B and B -> A) lock in the exact same order
@@ -794,13 +751,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             lock_worktrees_sorted!(pairs)
 
             Enum.each(pairs, fn {inst_id, wt_id} ->
-              claim = WriterLock.lock!(inst_id, wt_id)
-
-              if claim &&
-                   (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
-                      not is_nil(claim.fenced_until_stop_of_run_id)) do
-                Repo.rollback(:worktree_claimed)
-              end
+              Occupancy.require_unheld!(inst_id, wt_id)
             end)
 
             # Rebind task host_instance_id + worktree_id only after both sides & consent are verified.
@@ -898,20 +849,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     pairs
     |> Enum.uniq_by(fn {_inst, wt_id} -> wt_id end)
     |> Enum.sort_by(fn {_inst, wt_id} -> wt_id end)
-    |> Enum.each(fn {inst_id, wt_id} ->
-      case Repo.one(
-             from(w in "worktrees",
-               where:
-                 w.id == type(^UUID.cast!(wt_id), :binary_id) and
-                   w.instance_id == type(^UUID.cast!(inst_id), :binary_id),
-               select: w.id,
-               lock: "FOR UPDATE"
-             )
-           ) do
-        nil -> Repo.rollback(:worktree_not_found)
-        _id -> :ok
-      end
-    end)
+    |> Enum.each(fn {inst_id, wt_id} -> Occupancy.lock_worktree!(inst_id, wt_id) end)
   end
 
   defp authorize_transfer_reader?(row, %Credential{kind: :instance_token, instance_id: instance_id}) do

@@ -30,6 +30,7 @@ export function SelectPopover(props: {
   const listboxId = createUniqueId();
   let triggerEl: HTMLButtonElement | undefined;
   const optionEls: (HTMLButtonElement | undefined)[] = [];
+  let rafHandle: number | undefined;
 
   const items = (): readonly FilterOption[] => {
     if (props.includeClear === false) return props.options;
@@ -46,6 +47,9 @@ export function SelectPopover(props: {
   };
 
   const focusOption = (index: number): void => {
+    // A key pressed before the opening frame wins over that frame's initial focus.
+    if (rafHandle !== undefined) cancelAnimationFrame(rafHandle);
+    rafHandle = undefined;
     const list = items();
     if (list.length === 0) return;
     const clamped = ((index % list.length) + list.length) % list.length;
@@ -64,7 +68,6 @@ export function SelectPopover(props: {
   };
 
   let pendingOpenTarget: "selected" | "first" | "last" | null = null;
-  let rafHandle: number | undefined;
 
   onSettled(() => () => {
     if (rafHandle !== undefined) {

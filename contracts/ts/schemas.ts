@@ -4,29 +4,23 @@ import type { WireFailureCode } from "./wire-json.ts";
 
 export const DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
-export type SchemaFixture = {
-  schemaName: string;
-  file: string;
-  bytes: Uint8Array;
-  expectedValid: boolean;
-};
+/**
+ * One `generated/corpus-manifest.json` entry. `verdict` is exactly what every runtime must report for
+ * the fixture; `code` is the rejection class of a raw fixture the scanner must refuse.
+ */
+export type CorpusEntry = {
+  key: string;
+  /** Relative to `contracts/`. */
+  path: string;
+} & (
+  | { kind: "raw"; schema: null; verdict: "ok" | WireFailureCode; code: WireFailureCode | null }
+  | { kind: "schema"; schema: string; verdict: "accepted" | "rejected"; code: null }
+);
+
+export type CorpusFixture = CorpusEntry & { bytes: Uint8Array };
 
 export const generatedSchemaDirectory = (rootDir: string): string =>
   path.join(rootDir, "contracts", "generated", "schemas");
-
-export const fixtureDirectory = (rootDir: string): string => path.join(rootDir, "contracts", "fixtures");
-
-/** The rejection class each raw fixture file name declares, independent of any scanner. */
-export const expectedRawCode = (file: string): WireFailureCode => {
-  const name = path.basename(file);
-  if (name.startsWith("duplicate-key")) return "duplicate_key";
-  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
-  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
-  if (name.startsWith("unsafe-")) return "unsafe_integer";
-  if (name.startsWith("trailing-garbage")) return "trailing_data";
-  if (name.startsWith("oversized")) return "payload_too_large";
-  return "invalid_json";
-};
 
 export const readSchemaSources = (rootDir: string): Map<string, unknown> => {
   const directory = generatedSchemaDirectory(rootDir);
@@ -39,45 +33,13 @@ export const readSchemaSources = (rootDir: string): Map<string, unknown> => {
   return sources;
 };
 
-const listJsonFiles = (directory: string): string[] => {
-  if (!fs.existsSync(directory)) return [];
-  const entries: string[] = [];
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) entries.push(...listJsonFiles(full));
-    else if (entry.name.endsWith(".json")) entries.push(full);
-  }
-  return entries.sort();
-};
-
-export const loadSchemaCorpus = (rootDir: string): SchemaFixture[] => {
-  const directory = path.join(fixtureDirectory(rootDir), "schema");
-  const fixtures: SchemaFixture[] = [];
-  for (const schemaName of fs.readdirSync(directory).sort()) {
-    for (const [bucket, expectedValid] of [
-      ["valid", true],
-      ["invalid", false],
-    ] as const) {
-      for (const file of listJsonFiles(path.join(directory, schemaName, bucket))) {
-        fixtures.push({ schemaName, file, bytes: fs.readFileSync(file), expectedValid });
-      }
-    }
-  }
-  return fixtures;
-};
-
-export const loadRawCorpus = (rootDir: string): Array<{ file: string; bytes: Uint8Array; expectedValid: boolean }> => {
-  const directory = path.join(fixtureDirectory(rootDir), "raw");
-  const fixtures: Array<{ file: string; bytes: Uint8Array; expectedValid: boolean }> = [];
-  for (const [bucket, expectedValid] of [
-    ["valid", true],
-    ["invalid", false],
-  ] as const) {
-    for (const file of listJsonFiles(path.join(directory, bucket))) {
-      fixtures.push({ file, bytes: fs.readFileSync(file), expectedValid });
-    }
-  }
-  return fixtures;
+/** The shared cross-runtime corpus, as classified by `generate.ts`. */
+export const loadCorpus = (rootDir: string): CorpusFixture[] => {
+  const contracts = path.join(rootDir, "contracts");
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(contracts, "generated", "corpus-manifest.json"), "utf8"),
+  ) as CorpusEntry[];
+  return manifest.map((entry) => ({ ...entry, bytes: fs.readFileSync(path.join(contracts, entry.path)) }));
 };
 
 /** Every generated schema must declare the Draft 2020-12 dialect. */

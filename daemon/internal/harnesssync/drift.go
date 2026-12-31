@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"slices"
-	"strings"
 )
 
 // DriftReport explains why an instance's projected harness differs from the
@@ -180,14 +179,4 @@ func readManagedFile(root *os.Root, relative string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return content, true, nil
-}
-
-// Explain renders the provenance answer for "why did this instance receive
-// artifact X?".
-func (state ManagedState) Explain(artifactID, targetPath string) string {
-	entry, ok := state.ProvenanceFor(artifactID, targetPath)
-	if !ok {
-		return fmt.Sprintf("no bundle provenance recorded for %s", strings.TrimSpace(artifactID))
-	}
-	return entry.Summary()
 }

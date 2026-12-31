@@ -1,70 +1,15 @@
 defmodule SymmetryControl.SettingsTest do
+  # async: false - rewrites the global :entra and :allow_loopback_jwks application env.
   use ExUnit.Case, async: false
+
+  import SymmetryControl.TestEnv
 
   alias SymmetryControl.Settings
 
   @tenant "11111111-2222-3333-4444-555555555555"
-
-  setup do
-    previous = Application.get_env(:symmetry_control, :entra)
-    on_exit(fn -> Application.put_env(:symmetry_control, :entra, previous) end)
-    :ok
-  end
-
-  test "blank and omitted required group ids normalize to nil" do
-    configure(required_group_id: nil)
-    assert Settings.required_group_id() == nil
-
-    configure(required_group_id: "")
-    assert Settings.required_group_id() == nil
-
-    configure(required_group_id: "   ")
-    assert Settings.required_group_id() == nil
-  end
-
-  test "a configured group id stays fail-closed and is returned verbatim" do
-    group = "22222222-3333-4444-5555-666666666666"
-    configure(required_group_id: group)
-
-    assert Settings.required_group_id() == group
-    assert :ok = Settings.validate_entra!()
-  end
-
-  test "boot validation rejects non-GUID identifiers and a non-v2 issuer" do
-    configure(client_id: "not-a-guid")
-    assert_raise ArgumentError, ~r/client_id/, fn -> Settings.validate_entra!() end
-
-    configure(issuer: "https://sts.windows.net/#{@tenant}/")
-    assert_raise ArgumentError, ~r/issuer/, fn -> Settings.validate_entra!() end
-  end
-
-  test "boot validation rejects multi-tenant configuration" do
-    configure(allowed_tenant_ids: ["33333333-4444-5555-6666-777777777777"])
-    assert_raise RuntimeError, ~r/fixed tenant/, fn -> Settings.validate_entra!() end
-  end
-
-  test "boot validation rejects an insecure non-loopback JWKS URL and a wide clock skew" do
-    configure(jwks_url: "http://keys.example.com/jwks")
-    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
-
-    configure(jwks_url: "https://evil.example.com/jwks")
-    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
-
-    configure(jwks_url: "https://login.microsoftonline.com/33333333-4444-5555-6666-777777777777/discovery/v2.0/keys")
-    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
-
-    configure(jwks_url: "https://login.microsoftonline.com/#{@tenant}/discovery/v2.0/keys", clock_skew_seconds: 600)
-    assert_raise ArgumentError, ~r/clock_skew_seconds/, fn -> Settings.validate_entra!() end
-  end
-
-  test "boot validation rejects loopback JWKS URL when allow_loopback_jwks is false (production)" do
-    previous_allow = Application.get_env(:symmetry_control, :allow_loopback_jwks)
-    Application.put_env(:symmetry_control, :allow_loopback_jwks, false)
-    on_exit(fn -> Application.put_env(:symmetry_control, :allow_loopback_jwks, previous_allow) end)
-
-    configure(jwks_url: "http://127.0.0.1:4009/jwks")
-    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
-  end
+  @other "33333333-4444-5555-6666-777777777777"
+  @group "22222222-3333-4444-5555-666666666666"
+  @keys "https://login.microsoftonline.com/#{@tenant}/discovery/v2.0/keys"
 
   defp configure(overrides) do
     base = [
@@ -73,10 +18,51 @@ defmodule SymmetryControl.SettingsTest do
       client_id: @tenant,
       required_group_id: nil,
       clock_skew_seconds: 60,
-      jwks_url: "https://login.microsoftonline.com/#{@tenant}/discovery/v2.0/keys",
+      jwks_url: @keys,
       issuer: "https://login.microsoftonline.com/#{@tenant}/v2.0"
     ]
 
-    Application.put_env(:symmetry_control, :entra, Keyword.merge(base, overrides))
+    put_env(:entra, Keyword.merge(base, overrides))
+  end
+
+  test "a blank required group means none; a GUID is kept and passes boot validation" do
+    for {configured, expected} <- [{nil, nil}, {"", nil}, {"   ", nil}, {@group, @group}] do
+      configure(required_group_id: configured)
+      assert Settings.required_group_id() == expected
+      assert :ok = Settings.validate_entra!()
+    end
+  end
+
+  test "boot rejects anything but a single pinned v2 tenant" do
+    for {override, error, message} <- [
+          {[client_id: "not-a-guid"], ArgumentError, ~r/client_id/},
+          {[issuer: "https://sts.windows.net/#{@tenant}/"], ArgumentError, ~r/issuer/},
+          {[allowed_tenant_ids: [@other]], RuntimeError, ~r/fixed tenant/},
+          {[clock_skew_seconds: 61], ArgumentError, ~r/clock_skew_seconds/}
+        ] do
+      configure(override)
+      assert_raise error, message, &Settings.validate_entra!/0
+    end
+  end
+
+  test "the JWKS URL is pinned to the tenant; loopback http needs the explicit opt-in" do
+    loopback = "http://127.0.0.1:4009/jwks"
+
+    for {url, allow_loopback?, result} <- [
+          {@keys, false, :ok},
+          {"http://keys.example.com/jwks", true, :rejected},
+          {"https://evil.example.com/#{@tenant}/discovery/v2.0/keys", true, :rejected},
+          {"https://login.microsoftonline.com/#{@other}/discovery/v2.0/keys", true, :rejected},
+          {loopback, true, :ok},
+          {loopback, false, :rejected}
+        ] do
+      configure(jwks_url: url)
+      put_env(:allow_loopback_jwks, allow_loopback?)
+
+      case result do
+        :ok -> assert :ok = Settings.validate_entra!()
+        :rejected -> assert_raise ArgumentError, ~r/jwks_url/, &Settings.validate_entra!/0
+      end
+    end
   end
 end

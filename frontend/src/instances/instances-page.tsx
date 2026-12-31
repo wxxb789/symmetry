@@ -2,8 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { connectFleetPresence, type FleetPresenceHandle, type FleetPresenceStatus } from "../lib/fleet-presence.ts";
 import { readPreference, writePreference } from "../lib/persist.ts";
+import { createPageRead } from "../lib/page-read.ts";
 import { approveHarnessArtifact, consentMergeProposal, fetchFleet, formatApiError } from "../lib/portal-api.ts";
-import type { BundleArtifact, CliCapability, FleetInstance, FleetResponse, MergeProposal } from "../lib/portal-schemas.ts";
+import type { BundleArtifact, CliCapability, FleetInstance, FleetResponse, MergeProposal } from "../lib/contract.ts";
 import { Dialog, DialogClose, DialogSurface, createDialogController } from "../primitives/dialog.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { SessionContext } from "../shell/session.tsx";
@@ -45,11 +46,11 @@ function summarizeCliReport(cli: CliCapability) {
   const eff = cli.capabilities;
   const decl = cli.declared_capabilities;
   return {
-    installed: cli.installed === true ? "installed" : cli.installed === false ? "not installed" : "unknown",
-    steer: formatCapabilityCell(eff?.steer_mode ?? cli.steer_mode, decl?.steer_mode),
-    readonly: formatCapabilityCell(eff?.readonly_enforcement ?? cli.readonly_mode, decl?.readonly_enforcement),
-    approve: formatCapabilityCell(eff?.approval_bridge ?? cli.approval_bridge, decl?.approval_bridge),
-    ccc: formatCapabilityCell(cli.verified?.local_ccc_resolved ?? eff?.local_ccc_target ?? cli.ccc_switch, decl?.local_ccc_target),
+    installed: cli.installed ? "installed" : "not installed",
+    steer: formatCapabilityCell(eff.steer_mode, decl.steer_mode),
+    readonly: formatCapabilityCell(eff.readonly_enforcement, decl.readonly_enforcement),
+    approve: formatCapabilityCell(eff.approval_bridge, decl.approval_bridge),
+    ccc: formatCapabilityCell(cli.verified.local_ccc_resolved, decl.local_ccc_target),
   };
 }
 
@@ -175,7 +176,7 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
     // A live Fleet Presence snapshot is authoritative: the enveloping fleet response may still
     // describe the instance as online until the next explicit refresh.
     if (props.liveOnlineIds !== undefined && props.liveOnlineIds !== null) return "disconnected";
-    return inst.presence_state ?? "disconnected";
+    return inst.presence_state;
   };
 
   const onlineCount = createMemo(() => (props.data?.instances ?? []).filter((i) => isInstanceOnline(i)).length);
@@ -282,7 +283,7 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
                           const expanded = (): boolean => expandedInstanceId() === inst.instance_id;
                           const online = (): boolean => isInstanceOnline(inst);
                           // P2-05: Only list CLIs where `installed !== false` as installed!
-                          const installedClis = (): CliCapability[] => inst.harnesses.filter((cli) => cli.installed !== false);
+                          const installedClis = (): CliCapability[] => inst.harnesses.filter((cli) => cli.installed);
                           return (
                             <>
                               <tr
@@ -390,7 +391,7 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
                                                   return (
                                                     <tr>
                                                       <td class="py-xs pr-sm text-on-surface">{profileLabel(cli.kind)}</td>
-                                                      <td class={["py-xs pr-sm", cli.installed === false ? "text-rose" : "text-ink-secondary"]}>
+                                                      <td class={["py-xs pr-sm", !cli.installed ? "text-rose" : "text-ink-secondary"]}>
                                                         {summary.installed}
                                                       </td>
                                                       <td class={["py-xs pr-sm", toneClass(summary.steer.tone)]}>{summary.steer.label}</td>
@@ -421,10 +422,8 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
                                             <For each={inst.provenance}>
                                               {(entry) => (
                                                 <li class="flex items-baseline justify-between gap-sm rounded-xs bg-code-well px-sm py-xs">
-                                                  <span class="truncate text-on-surface">{entry.target_path ?? entry.artifact_id ?? "artifact"}</span>
-                                                  <span class={["shrink-0", entry.status ? "text-amber-ink" : "text-ink-secondary"]}>
-                                                    {entry.status ?? entry.summary ?? (entry.content_sha256 ? `applied · ${entry.content_sha256.slice(0, 8)}` : "recorded")}
-                                                  </span>
+                                                  <span class="truncate text-on-surface">{entry.target_path}</span>
+                                                  <span class="shrink-0 text-ink-secondary">{entry.summary}</span>
                                                 </li>
                                               )}
                                             </For>
@@ -522,7 +521,7 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
                     <tbody class="divide-y divide-hairline text-body-sm">
                       <For each={props.data?.current_bundle?.artifacts ?? []}>
                         {(art) => {
-                          const state = art.approval_state ?? (!art.executable ? "not_required" : art.approved ? "approved" : "pending");
+                          const state = art.approval_state;
                           return (
                             <tr class="spring-row hover:bg-code-well">
                               <td class="px-lg py-md font-mono text-mono-xs font-medium text-on-surface">{art.id}</td>
@@ -720,30 +719,11 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
 
 export default function InstancesPage(): JSX.Element {
   const user = useContext(SessionContext);
-  const [data, setData] = createSignal<FleetResponse | null>(null);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
+  const { data, loading, error, reload } = createPageRead("Failed to load fleet", fetchFleet);
   const [statusMessage, setStatusMessage] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
   const [presenceStatus, setPresenceStatus] = createSignal<FleetPresenceStatus>("connecting");
   const [liveOnlineIds, setLiveOnlineIds] = createSignal<ReadonlySet<string> | null>(null);
-
-  const load = (signal?: AbortSignal): void => {
-    setLoading(true);
-    setError(null);
-    void fetchFleet(signal).then((res) => {
-      if (signal?.aborted) return;
-      setLoading(false);
-      if (res.ok) setData(res.data);
-      else setError(formatApiError(res.error, "Failed to load fleet"));
-    });
-  };
-
-  onSettled(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  });
 
   // P2-05: Join scoped Phoenix Presence channel `fleet:<team_id>` once team_id is loaded.
   createEffect(
@@ -776,7 +756,7 @@ export default function InstancesPage(): JSX.Element {
     }).then((res) => {
       if (res.ok) {
         setStatusMessage(`Approved executable artifact ${artifact.id}.`);
-        load();
+        reload();
       } else {
         setMutationError(formatApiError(res.error, "Executable artifact approval rejected"));
       }
@@ -793,7 +773,7 @@ export default function InstancesPage(): JSX.Element {
     }).then((res) => {
       if (res.ok) {
         setStatusMessage(`Consented merge proposal ${proposal.proposal_id}.`);
-        load();
+        reload();
       } else {
         setMutationError(formatApiError(res.error, "Merge consent rejected"));
       }
@@ -810,7 +790,7 @@ export default function InstancesPage(): JSX.Element {
       presenceStatus={presenceStatus()}
       liveOnlineIds={liveOnlineIds()}
       currentUserId={user.id}
-      onRefresh={() => load()}
+      onRefresh={reload}
       onApproveArtifact={handleApprove}
       onConsentProposal={handleConsent}
     />

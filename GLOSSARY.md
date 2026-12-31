@@ -43,20 +43,52 @@ One admitted execution attempt of an **Execution Request** on one **Instance**, 
 _Avoid_: Process, invocation, session
 
 **Run Fence**:
-The authority check that binds a mutation to the current **Run**, its incarnation, its lease, and its credential-proven **Instance**.
+The authority check that binds a mutation to the current **Run**, its incarnation, its lease, and its credential-proven **Instance**. Callers enter it through a **Lock Profile**.
 _Avoid_: Lease check, run lock, fence token
 
+**Lock Profile**:
+A named **Run Fence** entry point (`SymmetryControl.Execution.Fence`) that locks exactly the rows one kind of Run operation needs, in the one canonical lock order, verifies them, and returns the locked chain for the rest of the transaction.
+_Avoid_: Lock helper, lock sequence
+
+**Run End**:
+The single committed terminal transition of a **Run**, caused by settlement, expiry, switch stop, or forfeiture (`SymmetryControl.Execution.RunEnd`). It projects the **Execution Request** and closes turn receipts and approvals; it is not a **Stop Fact** and never releases the **Writer Lock**.
+_Avoid_: Run completion, terminal write
+
+**Stop Request**:
+Control asking a Run that has not ended to stop (Pause & Take Over or **Agent Switch**): the Run becomes `stopping`, an abort command is queued, and pending approvals expire. It proves nothing about the process.
+_Avoid_: Kill, abort proof
+
 **Writer Lock**:
-The exclusive right of an admitted writer **Run** to mutate a physical **Worktree**. Reply, Run end, and lease expiry do not release it; release requires an immutable stop fact for that Run.
+The exclusive right of an admitted writer **Run** to mutate a physical **Worktree**. Reply, **Run End**, and lease expiry do not release it; release requires an immutable **Stop Fact** for that Run.
 _Avoid_: File lock, checkout lock, worktree claim
+
+**Occupancy**:
+The physical writer hold on one (Instance, Worktree): the **Writer Lock** claim plus the **Stop Facts** that release it, owned by `SymmetryControl.Worktrees.Occupancy`.
+_Avoid_: Worktree claim table, lock state
+
+**Stop Fact**:
+An append-only record that ends a Run's claim on a **Worktree**: a `WaitStopped` **Stop Proof**, a **NoLaunchStop**, or an administrative stop written by instance forfeiture. Only `WaitStopped` is OS evidence and only it satisfies **Agent Switch** I4.
+_Avoid_: Release record, stop row
+
+**NoLaunchStop**:
+Control's verified record that an admitted writer Run never started a process tree. It may release matching **Occupancy** but is not a **Stop Proof**.
+_Avoid_: Empty stop proof, prelaunch release
 
 **Stop Proof**:
 OS-verified confirmation (`WaitStopped` via Windows Job Objects or POSIX process-group sweep) that a supervised CLI process tree has terminated with zero surviving descendants.
 _Avoid_: Exit code, turn completion, WaitTurn
 
 **Room Command**:
-An idempotent user or system mutation against a **Workroom** or **Task**, keyed by `client_command_id` and canonical request digest, persisting an exact replay response and publishing notifications only after PostgreSQL commit.
+An idempotent user or system mutation against a **Workroom** or **Task**, keyed by `client_command_id` and canonical request digest, persisting an exact replay response and publishing notifications only after PostgreSQL commit. In the browser a retry reuses the original id and payload, and the **Command Fence** is read once from the room projection when the command is built.
 _Avoid_: Room action, mutation handler
+
+**Command Fence**:
+The expected driver user, driver revision, or mode generation a **Room Command** carries so Control can reject it against a newer projection.
+_Avoid_: Version check, optimistic token
+
+**LiveWorkroom**:
+The browser's single handle on one **Workroom**: a read-only projection plus operator intents and history paging, reached through a room transport with a Phoenix adapter and a fixture adapter.
+_Avoid_: Workroom source, channel wrapper
 
 ## Harnesses, Sync & Collection
 
@@ -65,16 +97,24 @@ An external coding-agent CLI supervised by `symmetryd` (such as `claude_code`, `
 _Avoid_: Provider, coding tool, backend CLI
 
 **Harness Adapter**:
-The single daemon module encapsulating everything specific to one **Harness**: probing, honest capability reporting, supervised turn session execution, managed config projection, switch seeding, and transcript decoding.
+The single daemon module encapsulating everything specific to one **Harness**: probing, honest capability reporting, **Launch Plan** inputs (read-only restriction, seed binding, stream decoding), managed config projection, switch seeding, and transcript decoding. It never starts or supervises a process.
 _Avoid_: CLI wrapper, driver, launcher
+
+**Launch Plan**:
+The harness package's verdict on one turn command (trusted executable, read-only admission, seed-bound argv, steer mode, stream decoding), produced before the turn and executed only by the **Supervised Run**.
+_Avoid_: Invocation tuple, argv builder
 
 **Harness Bundle**:
 An immutable, content-addressed revision of team-approved skills, rules, and MCP definitions projected into Symmetry-owned directories or per-run flags without unattended overwrites of mixed user files.
 _Avoid_: Config bundle, dotfiles sync
 
 **Supervised Run**:
-The daemon's supervision of the single process tree of a **Run** that starts. It is not a second Run identity or a native session. See [owner decisions D1 and D9 (2026-12-25)](docs/adr/0005-control-daemon-execution-lifecycle.md).
+The daemon's supervision of the single process tree of a **Run** that starts, owned by `daemon/internal/execution`: lease renewal, **Stop Proof** journaled before **Writer Lock** release, NoLaunchStop for a Run that never started, and exactly one terminal. It is not a second Run identity or a native session. See [owner decisions D1 and D9 (2026-12-25)](docs/adr/0005-control-daemon-execution-lifecycle.md).
 _Avoid_: Relaunch of a Run, native session
+
+**Outbox**:
+The daemon's durable, sequence-ordered queue of scrubbed receipts (`daemon/internal/outbox`), journaled before the first send and retired only after Control's disposition is settled locally; immediate send and background drain share one path.
+_Avoid_: Retry queue, replay runner
 
 **Record Decoder**:
 A pure, record-scoped parser inside a **Harness Adapter** that translates native CLI transcript records into turn drafts while leaving file scanning, byte offsets, digests, and partial-ACK checkpointing to the collector engine.

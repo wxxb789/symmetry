@@ -11,7 +11,7 @@ import type {
   RoomEvent,
   WorktreeClaimProjection,
   WorktreeDiffProjection,
-} from "./wire-schemas.ts";
+} from "./contract.ts";
 
 export type RowModel =
   | { readonly kind: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent }
@@ -25,6 +25,8 @@ export interface WorkroomView {
   readonly row: (key: string) => RowModel | undefined;
   /** The reducer's window as one value (for whole-window derivations; one dependency, not 600). */
   readonly entries: Accessor<readonly TimelineEntry[]>;
+  /** The reducer's window right now, untracked: current even before the signals above flush. */
+  readonly peekWindow: () => { readonly entries: readonly TimelineEntry[]; readonly hasNewer: boolean };
   /** Untracked model lookup for non-reactive callers (size estimates). */
   readonly peek: (key: string) => RowModel | undefined;
   readonly streamText: Readonly<Record<string, string>>;
@@ -44,10 +46,12 @@ export interface WorkroomView {
   readonly switchProgress: Accessor<ReadonlyMap<string, SwitchProgressEntry>>;
   /** Latest switch receipt derived from the projection's `latest_switch`. */
   readonly latestSwitchReceipt: Accessor<FidelityReceiptView | null>;
-  /** Pulls reducer changes into the stores (call after every reducer input). */
+}
+
+export interface WorkroomProjector {
+  readonly view: WorkroomView;
+  /** Pulls reducer changes into the view; the reducer's owner calls it after every input. */
   readonly sync: () => void;
-  /** Applies dirty stream text now (the rAF callback; tests call it directly). */
-  readonly flushStreams: () => void;
 }
 
 /** Schedules one stream flush; returns how to cancel it (or nothing when it cannot be cancelled). */
@@ -68,7 +72,10 @@ function copyIfChanged<T>(previous: readonly T[], next: readonly T[]): readonly 
   return previous;
 }
 
-export function createWorkroomView(channel: WorkroomChannel, options: { readonly scheduleFrame?: FrameScheduler } = {}): WorkroomView {
+export function createWorkroomView(
+  channel: WorkroomChannel,
+  options: { readonly scheduleFrame?: FrameScheduler | undefined } = {},
+): WorkroomProjector {
   const scheduleFrame = options.scheduleFrame ?? animationFrame;
   const [keys, setKeys] = createSignal<readonly string[]>([]);
   const rowSignals = new Map<string, Signal<RowModel | undefined>>();
@@ -221,7 +228,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     };
   });
 
-  return {
+  const view: WorkroomView = {
     keys,
     row: (key) => {
       const signal = rowSignals.get(key);
@@ -229,6 +236,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     },
     entries,
     peek: (key) => current.get(key),
+    peekWindow: () => ({ entries: channel.entries, hasNewer: channel.hasNewer }),
     streamText,
     driver,
     plan,
@@ -242,7 +250,6 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     commands,
     switchProgress,
     latestSwitchReceipt,
-    sync,
-    flushStreams,
   };
+  return { view, sync };
 }

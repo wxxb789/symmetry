@@ -5,7 +5,9 @@
   "properties": {
     "notes": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/PortalMemoryNote"
+      },
       "maxItems": 200
     },
     "has_more": {
@@ -25,7 +27,226 @@
   },
   "required": [
     "notes",
-    "has_more"
+    "has_more",
+    "next_cursor"
   ],
+  "$defs": {
+    "PortalMemoryNote": {
+      "type": "object",
+      "properties": {
+        "note_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "lock_version": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pinned_by_user_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "superseded_by_note_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "revision_count": {
+          "$ref": "#/$defs/PortalCount"
+        },
+        "current_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalMemoryRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "pending_proposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortalMemoryRevision"
+          }
+        },
+        "revisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortalMemoryRevision"
+          }
+        }
+      },
+      "required": [
+        "note_id",
+        "project_id",
+        "slug",
+        "category",
+        "state",
+        "lock_version",
+        "pinned",
+        "pinned_by_user_id",
+        "superseded_by_note_id",
+        "updated_at",
+        "revision_count",
+        "current_revision",
+        "pending_proposals",
+        "revisions"
+      ],
+      "additionalProperties": false
+    },
+    "PortalOrdinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "PortalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "PortalMemoryRevision": {
+      "type": "object",
+      "properties": {
+        "revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "revision": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "title": {
+          "type": "string"
+        },
+        "summary_line": {
+          "type": "string"
+        },
+        "body_markdown": {
+          "type": "string"
+        },
+        "authored_by_kind": {
+          "type": "string"
+        },
+        "human_verified": {
+          "type": "boolean"
+        },
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "proposed"
+            },
+            {
+              "type": "string",
+              "const": "approved"
+            },
+            {
+              "type": "string",
+              "const": "rejected"
+            },
+            {
+              "type": "string",
+              "const": "superseded"
+            }
+          ]
+        },
+        "inserted_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortalMemoryCitation"
+          }
+        }
+      },
+      "required": [
+        "revision_id",
+        "revision",
+        "title",
+        "summary_line",
+        "body_markdown",
+        "authored_by_kind",
+        "human_verified",
+        "disposition",
+        "inserted_at",
+        "citations"
+      ],
+      "additionalProperties": false
+    },
+    "PortalMemoryCitation": {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "incarnation_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "turn_seq": {
+          "$ref": "#/$defs/PortalOrdinal"
+        },
+        "excerpt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "session_id",
+        "incarnation_seq",
+        "turn_seq",
+        "excerpt"
+      ],
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

@@ -1,153 +1,89 @@
-package copilot
+package copilot_test
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/copilot"
 )
 
-func TestParseStreamEventGoldenSequence(t *testing.T) {
-	objects := jsonObjects(t, fixtureLines(t, "jsonl-stream.jsonl"))
-	adapter := New()
-	type want struct {
-		kind          harness.StreamEventKind
-		sessionID     string
-		openTurn      bool
-		reply         string
-		toolNames     []string
-		unknownEffect bool
-		toolUse       bool
-		succeeded     bool
+const streamSession = "0c0a0000-0000-4000-8000-000000000051"
+
+func parse(t *testing.T, frame string) (harness.StreamEvent, bool) {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(frame), &raw); err != nil {
+		t.Fatal(err)
 	}
-	wants := []want{
-		{kind: harness.StreamEventSessionStarted, sessionID: "0c0a0000-0000-4000-8000-000000000051"},
-		{kind: harness.StreamEventNone},
-		{kind: harness.StreamEventTurnStarted, openTurn: true},
-		{kind: harness.StreamEventItem, reply: "Checking.", toolNames: []string{"bash"}, toolUse: true},
-		{kind: harness.StreamEventItem, toolNames: []string{"bash"}, toolUse: true},
-		{kind: harness.StreamEventItem, toolUse: true},
-		{kind: harness.StreamEventItem, reply: "Fixed."},
-		{kind: harness.StreamEventNone},
-		{kind: harness.StreamEventNone},
-		{kind: harness.StreamEventResult, sessionID: "0c0a0000-0000-4000-8000-000000000051", succeeded: true},
+	return copilot.New().ParseStreamEvent(raw)
+}
+
+func TestPromptStreamMapsToTurnEvents(t *testing.T) {
+	t.Parallel()
+	const (
+		none = harness.StreamEventNone
+		item = harness.StreamEventItem
+	)
+	want := []harness.StreamEvent{
+		{Kind: harness.StreamEventSessionStarted, SessionID: streamSession},
+		{Kind: none},
+		{Kind: harness.StreamEventTurnStarted, OpenTurn: true},
+		{Kind: item, ReplyText: "Checking.", ToolNames: []string{"bash"}, ToolUse: true},
+		{Kind: item, ToolNames: []string{"bash"}, ToolUse: true},
+		{Kind: item, ToolUse: true},
+		{Kind: item, ReplyText: "Fixed."},
+		{Kind: none},
+		{Kind: none},
+		{Kind: harness.StreamEventResult, SessionID: streamSession, Succeeded: true},
 	}
-	if len(objects) != len(wants) {
-		t.Fatalf("frames = %d, wants = %d", len(objects), len(wants))
+	frames := fixture(t, "jsonl-stream.jsonl")
+	if len(frames) != len(want) {
+		t.Fatalf("frames = %d, want %d", len(frames), len(want))
 	}
-	for index, object := range objects {
-		event, recognized := adapter.ParseStreamEvent(object)
-		if !recognized {
-			t.Fatalf("frame %d not recognized: %v", index, object)
-		}
-		expected := wants[index]
-		if event.Kind != expected.kind {
-			t.Fatalf("frame %d kind = %v, want %v", index, event.Kind, expected.kind)
-		}
-		if expected.sessionID != "" && event.SessionID != expected.sessionID {
-			t.Fatalf("frame %d session = %q, want %q", index, event.SessionID, expected.sessionID)
-		}
-		if event.OpenTurn != expected.openTurn {
-			t.Fatalf("frame %d open turn = %v", index, event.OpenTurn)
-		}
-		if event.ReplyText != expected.reply {
-			t.Fatalf("frame %d reply = %q, want %q", index, event.ReplyText, expected.reply)
-		}
-		if event.ToolUse != expected.toolUse {
-			t.Fatalf("frame %d tool use = %v", index, event.ToolUse)
-		}
-		if event.UnknownToolEffect != expected.unknownEffect {
-			t.Fatalf("frame %d unknown effect = %v", index, event.UnknownToolEffect)
-		}
-		if !sameStrings(event.ToolNames, expected.toolNames) {
-			t.Fatalf("frame %d tool names = %v, want %v", index, event.ToolNames, expected.toolNames)
-		}
-		if expected.kind == harness.StreamEventResult && event.Succeeded != expected.succeeded {
-			t.Fatalf("frame %d succeeded = %v", index, event.Succeeded)
+	for i, frame := range frames {
+		got, recognized := parse(t, frame)
+		if !recognized || !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("frame %d = %+v (recognized %v), want %+v", i, got, recognized, want[i])
 		}
 	}
 }
 
-func TestParseStreamEventRejectsUnauthenticatedAndMCPToolEffects(t *testing.T) {
-	adapter := New()
-	event, recognized := adapter.ParseStreamEvent(map[string]any{
-		"type": "assistant.message",
-		"data": map[string]any{
-			"content": "calling",
-			"toolRequests": []any{
-				map[string]any{"name": "create_issue", "mcpServerName": "github"},
-				map[string]any{"name": "view"},
-			},
+func TestStreamFrames(t *testing.T) {
+	t.Parallel()
+	item := harness.StreamEvent{Kind: harness.StreamEventItem}
+	failed := harness.StreamEvent{Kind: harness.StreamEventTurnFailed}
+	cases := map[string]struct {
+		frame string
+		want  harness.StreamEvent
+	}{
+		"MCP effects are unknown": {
+			`{"type":"assistant.message","data":{"toolRequests":[{"name":"create_issue","mcpServerName":"github"},{"name":"view"}]}}`,
+			harness.StreamEvent{Kind: item.Kind, ToolUse: true, UnknownToolEffect: true, ToolNames: []string{"create_issue"}},
 		},
-	})
-	if !recognized {
-		t.Fatal("assistant.message not recognized")
+		"subagent text is not the reply": {`{"type":"assistant.message","data":{"content":"sub","parentToolCallId":"c"}}`, item},
+		"top-level session": {
+			`{"type":"assistant.message","sessionId":"s1","data":{}}`,
+			harness.StreamEvent{Kind: item.Kind, SessionID: "s1"},
+		},
+		"session inside data": {
+			`{"type":"tool.execution_start","data":{"sessionId":"s1","toolName":"bash"}}`,
+			harness.StreamEvent{Kind: item.Kind, SessionID: "s1", ToolUse: true, ToolNames: []string{"bash"}},
+		},
+		"session.error":      {`{"type":"session.error","data":{}}`, failed},
+		"error":              {`{"type":"error","data":{}}`, failed},
+		"model.call_failure": {`{"type":"model.call_failure","data":{}}`, failed},
+		"abort":              {`{"type":"abort","data":{}}`, failed},
+		"non-zero exit":      {`{"type":"result","exitCode":1}`, harness.StreamEvent{Kind: harness.StreamEventResult}},
 	}
-	if !event.UnknownToolEffect || !event.ToolUse {
-		t.Fatalf("MCP tool effect not marked unknown: %+v", event)
-	}
-	if !sameStrings(event.ToolNames, []string{"create_issue"}) {
-		t.Fatalf("MCP tool names = %v", event.ToolNames)
-	}
-	subagent, recognized := adapter.ParseStreamEvent(map[string]any{
-		"type": "assistant.message",
-		"data": map[string]any{"content": "sub reply", "parentToolCallId": "call-task"},
-	})
-	if !recognized {
-		t.Fatal("subagent assistant.message not recognized")
-	}
-	if subagent.ReplyText != "" {
-		t.Fatalf("subagent reply leaked as parent reply: %q", subagent.ReplyText)
-	}
-
-	correlatedMsg, recognized := adapter.ParseStreamEvent(map[string]any{
-		"type":      "assistant.message",
-		"sessionId": "0c0a0000-0000-4000-8000-000000000051",
-		"data":      map[string]any{"content": "ok"},
-	})
-	if !recognized || correlatedMsg.SessionID != "0c0a0000-0000-4000-8000-000000000051" {
-		t.Fatalf("assistant.message dropped sessionId: %+v", correlatedMsg)
-	}
-	correlatedTool, recognized := adapter.ParseStreamEvent(map[string]any{
-		"type": "tool.execution_start",
-		"data": map[string]any{"sessionId": "0c0a0000-0000-4000-8000-000000000051", "toolName": "bash"},
-	})
-	if !recognized || correlatedTool.SessionID != "0c0a0000-0000-4000-8000-000000000051" {
-		t.Fatalf("tool.execution_start dropped sessionId: %+v", correlatedTool)
-	}
-}
-
-func TestParseStreamEventFailureAndResultVerdicts(t *testing.T) {
-	adapter := New()
-	for _, frame := range []map[string]any{
-		{"type": "session.error", "data": map[string]any{"errorType": "rate_limit", "message": "slow down"}},
-		{"type": "error", "data": map[string]any{"message": "failed"}},
-		{"type": "model.call_failure", "data": map[string]any{"outcome": "error"}},
-		{"type": "abort", "data": map[string]any{"reason": "user_initiated"}},
-	} {
-		event, recognized := adapter.ParseStreamEvent(frame)
-		if !recognized || event.Kind != harness.StreamEventTurnFailed {
-			t.Fatalf("failure frame = %+v, recognized=%v", event, recognized)
+	for name, c := range cases {
+		got, recognized := parse(t, c.frame)
+		if !recognized || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v (recognized %v), want %+v", name, got, recognized, c.want)
 		}
 	}
-	result, recognized := adapter.ParseStreamEvent(map[string]any{
-		"type": "result", "sessionId": "0c0a0000-0000-4000-8000-000000000051", "exitCode": 1,
-	})
-	if !recognized || result.Kind != harness.StreamEventResult || result.Succeeded {
-		t.Fatalf("failed result = %+v", result)
+	if got, recognized := parse(t, `{"type":"unknown.frame"}`); recognized {
+		t.Errorf("unknown frame recognized: %+v", got)
 	}
-	if _, recognized := adapter.ParseStreamEvent(map[string]any{"type": "unknown.frame"}); recognized {
-		t.Fatal("unknown frame recognized")
-	}
-}
-
-func sameStrings(got, want []string) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for index := range got {
-		if got[index] != want[index] {
-			return false
-		}
-	}
-	return true
 }

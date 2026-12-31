@@ -63,7 +63,7 @@ type ScanResult struct {
 	// batch (Rule 2). If processing/encoding/uploading that line fails, Engine
 	// reports the error and advances the cursor past this line (Rule 3).
 	OversizedSingleLine bool
-	// LocalBudgetStopped is true when ScanJSONL stopped at the local byte
+	// LocalBudgetStopped is true when the scan stopped at the local byte
 	// threshold (Rule 1) or isolated an oversized single line (Rule 2).
 	LocalBudgetStopped bool
 }
@@ -87,49 +87,21 @@ type SnapshotResult struct {
 	Malformed      *MalformedRecord
 }
 
-// ScanJSONL reads complete valid JSONL records at or beyond cur.CommittedOffset
-// using the 64 MiB local batch threshold and default line limit.
-func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines, nil)
-}
-
-// ScanJSONLVerified scans path like ScanJSONL after verifying on the exact
-// opened file handle that its OS file identity and first non-empty header line
-// still match the discovery-time values recorded in ref. If the pathname was
-// replaced or its header rewritten after discovery, it aborts with
-// ErrSourceIdentityMismatch so the engine never emits turns from an unenrolled
-// checkout under a stale repository authorization.
-func ScanJSONLVerified(ctx context.Context, ref SourceRef, cur SourceCursor) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines, nil)
-}
-
-// ScanJSONLVerifiedBudget runs ScanJSONLVerified under an explicit shared poll
-// budget instead of the retired context.Value channel.
+// ScanJSONLVerifiedBudget reads complete valid JSONL records at or beyond
+// cur.CommittedOffset under the shared poll budget, using the 64 MiB local
+// batch threshold and default line limit. It first verifies on the opened file
+// handle that the OS file identity and first non-empty header line still match
+// the discovery-time values in ref, so a replaced or rewritten source aborts
+// with ErrSourceIdentityMismatch instead of emitting turns under a stale
+// repository authorization.
+//
+// Thresholds: a line that would exceed the byte limit is left for the next
+// poll; a single oversized line in an empty batch is returned alone; a
+// malformed normal line stops before the line so an in-place fix is revisited,
+// while a malformed oversized line is skipped so it cannot deadlock the source.
+// The read is bounded to the size captured before it starts.
 func ScanJSONLVerifiedBudget(ctx context.Context, ref SourceRef, cur SourceCursor, budget *PollBudget) (ScanResult, error) {
 	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines, budget)
-}
-
-// ScanJSONLBounded reads complete valid JSONL records at or beyond
-// cur.CommittedOffset using the 4-rule threshold algorithm:
-//  1. Threshold check: if adding the next line would exceed maxBytes (and the
-//     current batch already has >= 1 record), stop and leave it for the next
-//     poll (More = true).
-//  2. Single line > maxBytes when the batch is empty: do NOT pre-skip; read
-//     and return it as an unconstrained single-line batch (OversizedSingleLine
-//     = true) so downstream per-field truncation (32 KB / 16 KB) can still
-//     process and upload it.
-//  3. Error handling: if that single oversized line is malformed (e.g. invalid
-//     JSON), report Malformed AND advance NextOffset past the line so the
-//     collector never deadlocks on one bad oversized line. Normal malformed
-//     lines (<= maxBytes) stop before the line so an in-place fix can be
-//     revisited.
-//  4. Normal lines <= maxBytes follow the standard maxBytes / maxLines batch
-//     threshold.
-//
-// The read is bounded to the file size captured before it starts, and stable
-// size/mtime is verified AFTER the final required read.
-func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxBytes int64, maxLines int) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxBytes, maxLines, nil)
 }
 
 func scanJSONLBoundedVerified(
@@ -149,11 +121,11 @@ func scanJSONLBoundedVerified(
 	if maxLines <= 0 || maxLines > maxDeltaLines {
 		maxLines = maxDeltaLines
 	}
+	if rem := budget.Remaining(); rem < maxBytes {
+		maxBytes = rem
+	}
 	if budget.Started() {
 		allowOversizedSingle = false
-		if rem := budget.Remaining(); rem < maxBytes {
-			maxBytes = rem
-		}
 	}
 	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
@@ -221,7 +193,7 @@ func scanJSONLBoundedVerified(
 // verifyDiscoveryBinding proves on the already-opened file descriptor that the
 // file matches the exact OS file identity and header-line SHA-256 captured at
 // discovery time. Both checks are skipped only when their expected values are
-// empty (e.g. direct ScanJSONL calls without discovery metadata).
+// empty (a ref without discovery metadata).
 func verifyDiscoveryBinding(
 	ctx context.Context,
 	file io.ReaderAt,
@@ -315,11 +287,11 @@ func readFirstNonEmptyLineAt(ctx context.Context, source io.ReaderAt, size int64
 	}
 }
 
-// ScanSnapshot evaluates one stable snapshot generation per file state, picks
-// the single deterministic canonical winner per logical row identity across the
-// entire file (never per physical page), and pages changed/new winners in
-// deterministic hashed-key order without replaying unchanged rows on
-// replacement or reordering.
+// ScanSnapshotVerified reads a snapshot-format source, after verifying on the
+// opened file descriptor that its OS file identity and header digest still match
+// ref. It digests the entire file (never per physical page) and pages changed or
+// new row winners in deterministic hashed-key order without replaying unchanged
+// rows on replacement or reordering.
 //
 // Invariants:
 //   - Row checkpoint keys are opaque SHA-256 hashes of the native row ID so
@@ -327,20 +299,8 @@ func readFirstNonEmptyLineAt(ctx context.Context, source io.ReaderAt, size int64
 //   - Over-budget snapshots (> maxSnapshotRowBudget distinct active rows) fail
 //     closed with ErrSnapshotBudgetExceeded without advancing the cursor or
 //     evicting active rows.
-//   - Vanished rows are pruned ONLY when the entire file parsed cleanly to EOF
-//     with no malformed or incomplete trailing bytes and no remaining pages, so
-//     a partial/malformed tail can never erase valid checkpoints.
-func ScanSnapshot(
-	ctx context.Context,
-	path string,
-	cur SourceCursor,
-	identity func(Record) (id, version string, ok bool),
-) (SnapshotResult, error) {
-	return scanSnapshotVerified(ctx, path, "", "", cur, identity)
-}
-
-// ScanSnapshotVerified runs ScanSnapshot after verifying on the opened file
-// descriptor that its OS file identity and header digest still match ref.
+//   - Vanished rows are pruned only when the entire file parsed cleanly to EOF
+//     with no malformed or incomplete trailing bytes and no remaining pages.
 func ScanSnapshotVerified(
 	ctx context.Context,
 	ref SourceRef,
@@ -656,7 +616,7 @@ func readFullAt(file io.ReaderAt, buf []byte, offset int64) error {
 }
 
 // readRecords reads complete valid JSONL records from [start, captured) without
-// computing per-record rolling digests (used by ScanSnapshot).
+// computing per-record rolling digests (used by ScanSnapshotVerified).
 func readRecords(
 	ctx context.Context,
 	source io.ReaderAt,
@@ -924,10 +884,4 @@ func findNewlineBounded(ctx context.Context, source io.ReaderAt, start, captured
 		}
 	}
 	return 0, false, nil
-}
-
-// ScanJSONLBudget reads complete valid JSONL records under an explicit shared
-// poll budget.
-func ScanJSONLBudget(ctx context.Context, path string, cur SourceCursor, budget *PollBudget) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines, budget)
 }

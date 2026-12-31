@@ -168,12 +168,6 @@ func IsPermanentRejection(err error) bool {
 	}
 }
 
-// IsRefreshableAuthRejection reports a 401 or a refreshable 403 revalidation denial.
-func IsRefreshableAuthRejection(err error) bool {
-	var protocolErr *ProtocolError
-	return errors.As(err, &protocolErr) && protocolErr.Refreshable()
-}
-
 // IsClientRejection reports any HTTP 4xx response, including auth denials.
 func IsClientRejection(err error) bool {
 	var protocolErr *ProtocolError

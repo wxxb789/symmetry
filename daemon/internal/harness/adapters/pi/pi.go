@@ -21,7 +21,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Pi,
 		Binary:      "pi",
-		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

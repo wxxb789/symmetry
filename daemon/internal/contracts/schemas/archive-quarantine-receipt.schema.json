@@ -5,13 +5,15 @@
   "properties": {
     "affected_sessions": {
       "type": "array",
-      "items": {},
-      "maxItems": 500
+      "items": {
+        "$ref": "uuid.schema.json"
+      }
     },
     "flagged_credential_ids": {
       "type": "array",
-      "items": {},
-      "maxItems": 500
+      "items": {
+        "$ref": "uuid.schema.json"
+      }
     },
     "quarantined_turns": {
       "type": "integer",
@@ -20,8 +22,9 @@
     },
     "redacted_revisions": {
       "type": "array",
-      "items": {},
-      "maxItems": 500
+      "items": {
+        "$ref": "uuid.schema.json"
+      }
     },
     "revoked_lease_count": {
       "type": "integer",
@@ -33,8 +36,9 @@
     },
     "turn_ids": {
       "type": "array",
-      "items": {},
-      "maxItems": 500
+      "items": {
+        "$ref": "uuid.schema.json"
+      }
     }
   },
   "required": [

@@ -7,36 +7,15 @@
       "$ref": "uuid.schema.json"
     },
     "hostname": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
       "maxLength": 256
     },
     "os": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
       "maxLength": 64
     },
     "arch": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
       "maxLength": 64
     },
     "worktrees": {
@@ -49,6 +28,9 @@
   },
   "required": [
     "instance_id",
+    "hostname",
+    "os",
+    "arch",
     "worktrees"
   ],
   "additionalProperties": false

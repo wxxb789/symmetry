@@ -19,11 +19,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.ClaudeCode,
 		Binary:      "claude",
-		AliasNames:  []string{"claude", "claude-code", "claude_code"},
-		Transport: &harness.StdioConfig{
-			Args:      []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
-			StdinPipe: true,
-		},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

@@ -36,6 +36,7 @@ defmodule SymmetryControl.Contracts do
 
   @schema_suffix ".schema.json"
   @schema_directory "generated/schemas"
+  @corpus_manifest "generated/corpus-manifest.json"
   @contracts_root [
                     Path.expand("../../../contracts", __DIR__),
                     Path.expand("../../contracts", __DIR__),
@@ -61,8 +62,6 @@ defmodule SymmetryControl.Contracts do
                     |> File.read!()
                     |> Jason.decode!()
                     |> Map.fetch!("protocol_version")
-  @verdict_accepted "accepted"
-  @verdict_rejected "rejected"
 
   @type wire_error :: :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data | :schema_invalid
 
@@ -209,13 +208,17 @@ defmodule SymmetryControl.Contracts do
   @spec schema_count(Path.t() | nil) :: non_neg_integer()
   def schema_count(contracts_dir \\ nil), do: map_size(schemas!(contracts_dir))
 
+  @doc """
+  Checks every fixture of the shared corpus against the verdict
+  `generated/corpus-manifest.json` declares for it.
+  """
   @spec verify_corpus(Path.t()) :: :ok | {:error, [String.t()]}
   def verify_corpus(contracts_dir) do
-    resolved = schemas!(contracts_dir)
-
     problems =
-      verify_raw_corpus!(Path.join([contracts_dir, "fixtures", "raw"])) ++
-        verify_schema_corpus!(Path.join([contracts_dir, "fixtures", "schema"]), resolved)
+      for {%{"path" => path, "verdict" => expected}, actual} <- judge_corpus(contracts_dir),
+          actual != expected do
+        "#{path}: expected #{expected}, got #{actual}"
+      end
 
     case problems do
       [] -> :ok
@@ -224,141 +227,42 @@ defmodule SymmetryControl.Contracts do
   end
 
   @doc """
-  Per-fixture verdicts for the whole shared corpus, keyed exactly like the Bun and
-  Go runtimes so `contracts/scripts/check.ts` can prove identical classification.
+  Per-fixture verdicts for the whole shared corpus, keyed like the Bun and Go
+  runtimes so `contracts/scripts/lib/parity.ts` can prove identical classification.
   """
   @spec corpus_verdicts(Path.t()) :: %{String.t() => String.t()}
   def corpus_verdicts(contracts_dir) do
+    for {%{"key" => key}, verdict} <- judge_corpus(contracts_dir), into: %{}, do: {key, verdict}
+  end
+
+  defp judge_corpus(contracts_dir) do
     resolved = schemas!(contracts_dir)
-    raw = raw_verdicts(Path.join([contracts_dir, "fixtures", "raw"]))
-    Map.merge(raw, schema_verdicts(Path.join([contracts_dir, "fixtures", "schema"]), resolved))
+
+    contracts_dir
+    |> Path.join(@corpus_manifest)
+    |> File.read!()
+    |> Jason.decode!()
+    |> Enum.map(fn %{"path" => path} = entry ->
+      {entry, verdict(entry, File.read!(Path.join(contracts_dir, path)), resolved)}
+    end)
   end
 
-  defp raw_verdicts(directory) do
-    for bucket <- ["valid", "invalid"],
-        file <- json_files(Path.join(directory, bucket)),
-        into: %{} do
-      {"raw/#{bucket}/#{Path.basename(file)}", raw_verdict(File.read!(file))}
-    end
-  end
-
-  defp raw_verdict(body) do
+  defp verdict(%{"kind" => "raw"}, body, _resolved) do
     case RawJson.scan(body) do
       :ok -> "ok"
       {:error, {code, _message}} -> Atom.to_string(code)
     end
   end
 
-  defp schema_verdicts(directory, resolved) do
-    for schema_key <- directory |> File.ls!() |> Enum.sort(),
-        Map.has_key?(resolved, schema_key),
-        bucket <- ["valid", "invalid"],
-        file <- json_files(Path.join([directory, schema_key, bucket])),
-        into: %{} do
-      {"schema/#{schema_key}/#{bucket}/#{Path.basename(file)}",
-       schema_verdict(File.read!(file), Map.fetch!(resolved, schema_key))}
-    end
-  end
+  defp verdict(%{"kind" => "schema", "schema" => schema}, body, resolved) do
+    root = Map.fetch!(resolved, schema)
 
-  defp schema_verdict(body, root) do
     with :ok <- RawJson.scan(body),
          {:ok, data} <- Jason.decode(body),
          {:ok, _data} <- JSV.validate(data, root, cast: false) do
-      @verdict_accepted
+      "accepted"
     else
-      _other -> @verdict_rejected
+      _other -> "rejected"
     end
   end
-
-  defp verify_raw_corpus!(directory) do
-    for {bucket, valid?} <- [{"valid", true}, {"invalid", false}],
-        file <- json_files(Path.join(directory, bucket)),
-        problem <- check_raw(file, valid?) do
-      problem
-    end
-  end
-
-  defp check_raw(file, expected_valid?) do
-    result =
-      file
-      |> File.read!()
-      |> RawJson.scan()
-
-    case {expected_valid?, result} do
-      {true, :ok} ->
-        []
-
-      {true, {:error, {code, _message}}} ->
-        ["#{relative(file)}: expected valid wire JSON, got #{code}"]
-
-      {false, {:error, {code, _message}}} ->
-        expected = expected_raw_code(Path.basename(file))
-
-        if code == expected do
-          []
-        else
-          ["#{relative(file)}: expected rejection class #{expected}, got #{code}"]
-        end
-
-      {false, :ok} ->
-        ["#{relative(file)}: expected rejection, got acceptance"]
-    end
-  end
-
-  defp expected_raw_code(name) do
-    cond do
-      String.starts_with?(name, "duplicate-key") -> :duplicate_key
-      String.starts_with?(name, "invalid-utf8") -> :invalid_utf8
-      String.starts_with?(name, "lone-") or String.starts_with?(name, "malformed-surrogate") -> :invalid_utf8
-      String.starts_with?(name, "unsafe-") -> :unsafe_integer
-      String.starts_with?(name, "trailing-garbage") -> :trailing_data
-      String.starts_with?(name, "oversized") -> :payload_too_large
-      true -> :invalid_json
-    end
-  end
-
-  defp verify_schema_corpus!(directory, resolved) do
-    for schema_key <- directory |> File.ls!() |> Enum.sort(),
-        Map.has_key?(resolved, schema_key),
-        {bucket, valid?} <- [{"valid", true}, {"invalid", false}],
-        file <- json_files(Path.join([directory, schema_key, bucket])),
-        problem <- check_schema(file, valid?, Map.fetch!(resolved, schema_key)) do
-      problem
-    end
-  end
-
-  defp check_schema(file, expected_valid?, root) do
-    body = File.read!(file)
-
-    verdict =
-      with :ok <- RawJson.scan(body),
-           {:ok, data} <- Jason.decode(body) do
-        case JSV.validate(data, root, cast: false) do
-          {:ok, _data} -> :ok
-          {:error, _} -> :invalid
-        end
-      end
-
-    case {expected_valid?, verdict} do
-      {true, :ok} -> []
-      {true, other} -> ["#{relative(file)}: expected valid contract, got #{inspect(other)}"]
-      {false, :ok} -> ["#{relative(file)}: expected rejection, got acceptance"]
-      {false, _other} -> []
-    end
-  end
-
-  defp json_files(directory) do
-    case File.ls(directory) do
-      {:ok, names} ->
-        names
-        |> Enum.filter(&String.ends_with?(&1, ".json"))
-        |> Enum.sort()
-        |> Enum.map(&Path.join(directory, &1))
-
-      {:error, :enoent} ->
-        []
-    end
-  end
-
-  defp relative(file), do: Path.relative_to_cwd(file)
 end

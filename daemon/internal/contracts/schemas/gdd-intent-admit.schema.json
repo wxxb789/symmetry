@@ -16,6 +16,7 @@
   },
   "required": [
     "claim_id",
+    "schema_version",
     "run_id"
   ],
   "additionalProperties": false

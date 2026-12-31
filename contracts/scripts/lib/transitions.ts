@@ -1,7 +1,7 @@
 import type { ProtocolManifest } from "./manifest.ts";
 
 const HEADERS = ["Transition ID", "Surface", "Operation", "Durable key", "Replay", "From → to; guard and effect"] as const;
-const SURFACES = ["daemon", "control", "local", "operator", "sql-only", "retired", "planned"] as const;
+const SURFACES = ["daemon", "control", "local", "operator", "sql-only", "planned"] as const;
 type Surface = (typeof SURFACES)[number];
 interface Transition {
   surface: Surface;

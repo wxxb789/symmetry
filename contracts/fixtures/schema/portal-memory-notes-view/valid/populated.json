@@ -1,0 +1,83 @@
+{
+  "has_more": false,
+  "next_cursor": null,
+  "notes": [
+    {
+      "note_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "project_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "slug": "note",
+      "category": "convention",
+      "state": "active",
+      "lock_version": 1,
+      "pinned": false,
+      "pinned_by_user_id": null,
+      "superseded_by_note_id": null,
+      "updated_at": "2026-12-09T14:06:02Z",
+      "revision_count": 1,
+      "current_revision": {
+        "revision_id": "0193ad20-1234-7abc-8def-0123456789ab",
+        "revision": 1,
+        "title": "Note",
+        "summary_line": "summary",
+        "body_markdown": "body",
+        "authored_by_kind": "dreaming",
+        "human_verified": false,
+        "disposition": "proposed",
+        "inserted_at": "2026-12-09T14:06:02Z",
+        "citations": [
+          {
+            "turn_id": "0193ad20-1234-7abc-8def-0123456789ab",
+            "session_id": "0193ad20-1234-7abc-8def-0123456789ab",
+            "incarnation_seq": 1,
+            "turn_seq": 1,
+            "excerpt": "needle"
+          }
+        ]
+      },
+      "pending_proposals": [
+        {
+          "revision_id": "0193ad20-1234-7abc-8def-0123456789ab",
+          "revision": 1,
+          "title": "Note",
+          "summary_line": "summary",
+          "body_markdown": "body",
+          "authored_by_kind": "dreaming",
+          "human_verified": false,
+          "disposition": "proposed",
+          "inserted_at": "2026-12-09T14:06:02Z",
+          "citations": [
+            {
+              "turn_id": "0193ad20-1234-7abc-8def-0123456789ab",
+              "session_id": "0193ad20-1234-7abc-8def-0123456789ab",
+              "incarnation_seq": 1,
+              "turn_seq": 1,
+              "excerpt": "needle"
+            }
+          ]
+        }
+      ],
+      "revisions": [
+        {
+          "revision_id": "0193ad20-1234-7abc-8def-0123456789ab",
+          "revision": 1,
+          "title": "Note",
+          "summary_line": "summary",
+          "body_markdown": "body",
+          "authored_by_kind": "dreaming",
+          "human_verified": false,
+          "disposition": "proposed",
+          "inserted_at": "2026-12-09T14:06:02Z",
+          "citations": [
+            {
+              "turn_id": "0193ad20-1234-7abc-8def-0123456789ab",
+              "session_id": "0193ad20-1234-7abc-8def-0123456789ab",
+              "incarnation_seq": 1,
+              "turn_seq": 1,
+              "excerpt": "needle"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -8,7 +8,7 @@ import (
 )
 
 // tryHandleProviderStreamEvent parses native JSON event streams through the
-// SELECTED trusted adapter, requiring provider-matching framing + correlated
+// trusted launch's adapter, requiring provider-matching framing + correlated
 // turn/session identity, classifying mutating and unknown tools daemon-side, and
 // preserving agent-message reply content through the streaming scrubber so
 // native JSON replies are NEVER silently dropped before `NO_REPLY` evaluation
@@ -30,11 +30,7 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 	if t, ok := raw["turn_id"].(string); ok && strings.TrimSpace(t) != "" && strings.TrimSpace(t) != b.turnID {
 		return true
 	}
-	adapter := b.streamAdapter
-	if adapter == nil {
-		return false
-	}
-	event, recognized := adapter.ParseStreamEvent(raw)
+	event, recognized := b.launch.Decode(raw)
 	if !recognized {
 		return false
 	}
@@ -61,7 +57,7 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 func (b *supervisedTurnBridge) handleSessionStarted(event harness.StreamEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter {
+	if !b.launch.Trusted {
 		return
 	}
 	// P1-11 & P1-R10-01: Require a strictly validated provider session id before
@@ -86,7 +82,7 @@ func (b *supervisedTurnBridge) handleSessionStarted(event harness.StreamEvent) {
 func (b *supervisedTurnBridge) handleTurnStarted(event harness.StreamEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || b.observedSessionID == "" {
+	if !b.launch.Trusted || !b.adapterIdentified || b.observedSessionID == "" {
 		return
 	}
 	if event.SessionID != "" && event.SessionID != b.observedSessionID {
@@ -103,7 +99,7 @@ func (b *supervisedTurnBridge) handleTurnStarted(event harness.StreamEvent) {
 func (b *supervisedTurnBridge) handleTurnItem(event harness.StreamEvent) {
 	b.mu.Lock()
 	emit := false
-	if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted && !b.streamFailed {
+	if b.launch.Trusted && b.streamStarted && !b.streamCompleted && !b.streamFailed {
 		if event.SessionRequired && event.SessionID == "" {
 			// P1-11: an in-window tool-bearing frame with no session correlation is
 			// uncorrelatable and MUST invalidate completeness, never pass as clean.
@@ -133,7 +129,7 @@ func (b *supervisedTurnBridge) handleTurnItem(event harness.StreamEvent) {
 func (b *supervisedTurnBridge) handleTurnFailed(event harness.StreamEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.streamStarted {
+	if !b.launch.Trusted || !b.streamStarted {
 		return
 	}
 	if event.SessionID == "" || event.SessionID == b.observedSessionID {
@@ -150,7 +146,7 @@ func (b *supervisedTurnBridge) handleTurnCompleted(event harness.StreamEvent) {
 	if !event.HasUsage {
 		return
 	}
-	if !b.trustedProvider || !b.knownAdapter || !b.streamStarted || !b.adapterIdentified || b.streamFailed {
+	if !b.launch.Trusted || !b.streamStarted || !b.adapterIdentified || b.streamFailed {
 		return
 	}
 	if b.observedSessionID == "" {
@@ -168,7 +164,7 @@ func (b *supervisedTurnBridge) handleTurnCompleted(event harness.StreamEvent) {
 func (b *supervisedTurnBridge) handleResult(event harness.StreamEvent) {
 	b.mu.Lock()
 	emit := false
-	if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
+	if b.launch.Trusted && b.streamStarted && b.adapterIdentified &&
 		b.observedSessionID != "" && event.SessionID != "" && event.SessionID == b.observedSessionID {
 		if !event.Succeeded {
 			b.streamFailed = true
@@ -197,7 +193,7 @@ func (b *supervisedTurnBridge) seedAttestationMismatchLocked(event harness.Strea
 
 // consumeSeedLocked records verified native seed consumption for this turn.
 func (b *supervisedTurnBridge) consumeSeedLocked() {
-	if b.nativeSeedBound && b.seedSHA256 != "" {
+	if b.launch.SeedBound && b.seedSHA256 != "" {
 		b.markSeedConsumedLocked()
 	}
 }

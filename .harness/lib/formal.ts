@@ -19,11 +19,17 @@ const names = v.pipe(v.array(nonempty), v.nonEmpty());
 const override = { id: nonempty, target: nonempty, replacement: nonempty };
 const mutantSchema = v.strictObject({ ...override, invariant: nonempty });
 const temporalMutantSchema = v.strictObject({ ...override, property: nonempty });
-const configSchema = v.object({
+export const configSchema = v.object({
   safety: nonempty,
   witness: nonempty,
   invariants: names,
-  witnesses: names,
+  // Quint action name -> the `lastStep.stepAction` the Control replay dispatches on.
+  actions: v.pipe(v.record(nonempty, nonempty), v.minEntries(1)),
+  // Witness predicate -> the error categories its shortest trace must reject with.
+  witnesses: v.pipe(
+    v.record(nonempty, v.pipe(v.array(nonempty), v.check((errors) => new Set(errors).size === errors.length, "duplicate error"))),
+    v.minEntries(1),
+  ),
   mutants: v.pipe(v.array(mutantSchema), v.nonEmpty()),
   release: v.object({
     model: nonempty,
@@ -40,7 +46,18 @@ const traceSchema = v.object({
   vars: names,
   counterexample: v.object({ state: v.pipe(v.array(state), v.nonEmpty()), action: v.array(v.tuple([state, v.object({ name: nonempty }), state])) }),
 });
+const witnessState = v.tuple([count, v.object({ lastStep: v.object({ stepAction: nonempty }), lastReply: v.object({ error: v.string() }) })]);
+const witnessTraceSchema = v.object({
+  counterexample: v.object({ action: v.pipe(v.array(v.tuple([v.unknown(), v.object({ name: nonempty }), witnessState])), v.nonEmpty()) }),
+});
 const testSchema = v.object({ stage: v.literal("testing"), passed: v.array(v.string()), failed: v.array(v.string()) });
+
+const typecheckSchema = v.object({
+  modules: v.array(v.object({
+    name: nonempty,
+    declarations: v.array(v.object({ kind: v.string(), name: v.optional(v.string()), qualifier: v.optional(v.string()) })),
+  })),
+});
 
 async function json(file: string): Promise<unknown> {
   return JSON.parse(await Bun.file(file).text());
@@ -65,6 +82,36 @@ function apalacheEndpoint(): Promise<string> {
     });
   });
   return promise;
+}
+
+/** Fails closed on an action outside the vocabulary or on rejections that differ from the witness's declaration. */
+export function checkWitnessTrace(actions: Record<string, string>, witness: string, expected: string[], trace: unknown): void {
+  const errors = new Set<string>();
+  for (const [, { name }, [step, { lastStep, lastReply }]] of v.parse(witnessTraceSchema, trace).counterexample.action) {
+    if (!Object.hasOwn(actions, name)) throw new Error(`${witness} step ${step}: unknown action ${name}`);
+    if (actions[name] !== lastStep.stepAction) {
+      throw new Error(`${witness} step ${step}: action ${name} is declared as ${actions[name]}, trace records ${lastStep.stepAction}`);
+    }
+    if (lastReply.error) errors.add(lastReply.error);
+  }
+  if (!isDeepStrictEqual(errors, new Set(expected))) {
+    throw new Error(`${witness}: trace errors [${[...errors].join(", ")}] differ from declared [${expected.join(", ")}]`);
+  }
+}
+
+/**
+ * The declared vocabulary must be every action of the witness module apart from its entry points,
+ * including actions no witness trace reaches. Reads the JSON written by `quint typecheck --out`.
+ */
+export function checkActionVocabulary(actions: Record<string, string>, module: string, typecheck: unknown): void {
+  const found = v.parse(typecheckSchema, typecheck).modules.find(({ name }) => name === module);
+  if (!found) throw new Error(`typecheck output has no module ${module}`);
+  const modelled = found.declarations
+    .flatMap(({ kind, name, qualifier }) => (kind === "def" && qualifier === "action" && name ? [name] : []))
+    .filter((name) => name !== "init_w" && name !== "step_w");
+  if (!isDeepStrictEqual(new Set(modelled), new Set(Object.keys(actions)))) {
+    throw new Error(`${module}: modelled actions [${modelled.join(", ")}] differ from declared [${Object.keys(actions).join(", ")}]`);
+  }
 }
 
 type TlcCheck = {
@@ -138,6 +185,12 @@ export async function runFormal(context: HarnessContext, record: (detail: string
       assertOk(await tool(["test", spec, `--out=${output}`]), file);
       const tests = await evidence(output, testSchema);
       record(`${file}: typecheck and test exit 0, stage=${tests.stage}, ${tests.passed.length} tests passed`);
+      if (file === `${cfg.witness}.qnt`) {
+        // A second run: `--out` suppresses the diagnostics the plain typecheck above reports.
+        const typecheck = path.join(cwd, "typecheck.json");
+        assertOk(await tool(["typecheck", spec, `--out=${typecheck}`]), file);
+        checkActionVocabulary(cfg.actions, cfg.witness, await json(typecheck));
+      }
     }
     const compile = async (folder: string, module: string, init: string, step: string) => {
       const output = path.join(cwd, `${module}.tla`);
@@ -166,7 +219,8 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     const output = context.env.SYMMETRY_TLC_TRACE_OUTPUT;
     if (output) mkdirSync(output, { recursive: true });
     const drift = new Set(readdirSync(snapshots).filter((file) => file.endsWith(".json")));
-    for (const witness of cfg.witnesses) {
+    const witnesses = Object.entries(cfg.witnesses);
+    for (const [witness] of witnesses) {
       const module = extension(cwd, `MC_${witness}`, cfg.witness, `NotReached == ~${witness}`);
       const spec: TlcCheck = { module, invariant: "NotReached", expectedExit: INVARIANT_VIOLATION, deadlock: false, workers: 1 };
       const { trace, traceFile } = await check(spec);
@@ -177,6 +231,11 @@ export async function runFormal(context: HarnessContext, record: (detail: string
       if (output && traceFile) copyFileSync(traceFile, path.join(output, name));
     }
     if (drift.size) throw new Error(`BFS JSON trace drift: ${[...drift].sort().join(", ")}`);
+    // No drift: the checked-in traces are exactly the declared witnesses' traces.
+    for (const [witness, expected] of witnesses) {
+      checkWitnessTrace(cfg.actions, witness, expected, await json(path.join(snapshots, `${witness}.tlc.json`)));
+    }
+    record(`witness vocabulary: ${witnesses.length} traces match declared actions and errors`);
 
     const fixture = "reachable_violation";
     await compile(FIXTURES, fixture, "init", "step");

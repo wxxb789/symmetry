@@ -9,93 +9,56 @@ import (
 	"time"
 )
 
-// ErrTransportUnavailable reports that a CLI's native session transport is not
-// implemented for this adapter yet. It fails closed instead of starting an
-// unverified process shape.
-var ErrTransportUnavailable = errors.New("harness: native session transport is not implemented")
-
 // ErrSeedUnverified reports that a CLI has no verified canonical-seed delivery
 // surface, so a seeded turn must not be launched on it.
 var ErrSeedUnverified = errors.New("harness: no verified canonical seed delivery surface")
 
-// Adapter is the complete integration surface for one coding-agent CLI.
-// Probe, capability, session, argument-projection, and native-config knowledge
-// live in the adapter package, never in a caller switch.
+// Adapter is everything specific to one coding-agent CLI. Turn callers do not
+// drive it: they ask PlanLaunch (through registry.Plan) for a Launch.
 type Adapter interface {
-	Kind() Kind
-	Executable() string
-	Aliases() []string
-	DeclaredCapabilities() Capabilities
-	CccTarget() (string, bool)
-	Discoverable() bool
+	// Describe returns the adapter's identity and declared matrix.
+	Describe() Spec
+	// Probe runs the bounded discovery probe.
 	Probe(ctx context.Context, config ProbeConfig) (ProbeReport, error)
-	Start(ctx context.Context, req StartRequest, sink EventSink) (Session, error)
-	Stdio() (StdioConfig, error)
+	// ValidateReadOnly fails closed unless the exact caller argv stays inside a
+	// restriction this CLI documents for read-only turns.
+	ValidateReadOnly(argv []string) error
+	// Invocation binds the canonical turn seed into the child argv.
 	Invocation(req InvocationRequest) (Invocation, error)
-	BindNativeConfig(req NativeConfigRequest) (NativeConfigBinding, error)
+	// ParseStreamEvent decodes one native provider frame.
 	ParseStreamEvent(raw map[string]any) (StreamEvent, bool)
-	ProjectEnvAliases(env []string) []string
-	ValidateReadOnly(args []string, liveWorktreeDir string) error
-	DispatchReady() error
+	// BindNativeConfig translates projected bundle files into CLI flags and env.
+	BindNativeConfig(req NativeConfigRequest) (NativeConfigBinding, error)
 }
 
 // Spec is the declarative half of an adapter. Embedding it gives every adapter
-// its identity, bounded probe, and honest declared matrix; adapters override
-// Start, Invocation, or BindNativeConfig only where the CLI has that surface.
+// its identity, bounded probe, honest declared matrix, and fail-closed defaults;
+// adapters override only the surfaces their CLI actually has.
 type Spec struct {
 	HarnessKind Kind
-	Binary      string
-	AliasNames  []string
-	ListArgs    []string
-	Declared    Capabilities
-	CccName     string
-	Hidden      bool
-	VersionArgs []string
-	Transport   *StdioConfig
+	// Binary is the PATH name the CLI installs.
+	Binary   string
+	ListArgs []string
+	// Declared is the design-target matrix: a claim, never a discovery result.
+	Declared Capabilities
+	// CccName is the provider token the external ccc binary documents for this
+	// CLI. Empty means switching through ccc is not evidenced.
+	CccName string
 }
 
-// Kind returns the CLI family.
-func (spec Spec) Kind() Kind { return spec.HarnessKind }
-
-// Executable returns the PATH name the CLI installs.
-func (spec Spec) Executable() string { return spec.Binary }
-
-// Aliases returns additional executable basenames that identify this CLI.
-func (spec Spec) Aliases() []string { return append([]string(nil), spec.AliasNames...) }
-
-// DeclaredCapabilities returns the design-target matrix. It is a claim, never a
-// discovery result.
-func (spec Spec) DeclaredCapabilities() Capabilities { return spec.Declared }
-
-// CccTarget reports the provider token the external ccc binary documents for
-// this adapter, and whether switching through ccc is evidenced at all.
-func (spec Spec) CccTarget() (string, bool) {
-	if spec.CccName == "" {
-		return "", false
-	}
-	return spec.CccName, true
-}
-
-// Discoverable reports whether heartbeat discovery advertises this adapter.
-func (spec Spec) Discoverable() bool { return !spec.Hidden }
+// Describe returns the declarative description. Its slices are shared with the
+// adapter and must not be modified.
+func (spec Spec) Describe() Spec { return spec }
 
 // Probe runs the bounded, shell-free discovery probe for this CLI.
 func (spec Spec) Probe(ctx context.Context, config ProbeConfig) (ProbeReport, error) {
-	versionArgs := spec.VersionArgs
-	if len(versionArgs) == 0 {
-		versionArgs = []string{"--version"}
-	}
-	return ProbeCLI(ctx, config, spec.Binary, versionArgs, spec.ListArgs)
+	return ProbeCLI(ctx, config, spec.Binary, []string{"--version"}, spec.ListArgs)
 }
 
-// Start fails closed unless the adapter implements its verified native
-// transport (either via Spec.Transport or by overriding Start).
-func (spec Spec) Start(ctx context.Context, req StartRequest, sink EventSink) (Session, error) {
-	config, err := spec.Stdio()
-	if err != nil {
-		return nil, err
-	}
-	return StartStdio(ctx, config, req, sink)
+// ValidateReadOnly refuses read-only turns by default. Only adapters with a
+// documented restriction override it.
+func (spec Spec) ValidateReadOnly([]string) error {
+	return fmt.Errorf("harness %q does not provide a documented OS-enforced read-only sandbox", spec.HarnessKind)
 }
 
 // Invocation fails closed unless the adapter implements canonical seed binding.
@@ -140,50 +103,15 @@ type ProbeReport struct {
 	Overflow      bool
 }
 
-// StartRequest describes one native session launch.
-type StartRequest struct {
-	Dir        string
-	Env        []string
-	AccessMode string
-	Executable string
-	ExtraArgs  []string
-	StopGrace  time.Duration
-}
-
-// StdioConfig is the adapter-specific process shape handed to the shared
-// stdio session runner.
-type StdioConfig struct {
-	Executable string
-	Args       []string
-	StdinPipe  bool
-}
-
-// StartStdio starts one adapter-declared stdio transport and streams its lines.
-func StartStdio(ctx context.Context, config StdioConfig, req StartRequest, sink EventSink) (Session, error) {
-	path := req.Executable
-	if path == "" {
-		path = config.Executable
-	}
-	return StartSession(ctx, SessionSpec{
-		Path:      path,
-		Args:      append(append([]string(nil), config.Args...), req.ExtraArgs...),
-		Dir:       req.Dir,
-		Env:       req.Env,
-		StdinPipe: config.StdinPipe,
-		StopGrace: req.StopGrace,
-	}, sink)
-}
-
 // InvocationRequest is one canonical-seed turn projection request. It carries
 // the caller's argv (without argv[0]) so the adapter can reject conflicting
 // prompt flags rather than silently override them.
 type InvocationRequest struct {
-	AccessMode      string
-	LiveWorktreeDir string
-	ExecDir         string
-	SeedFile        string
-	Seed            []byte
-	Args            []string
+	AccessMode string
+	ExecDir    string
+	SeedFile   string
+	Seed       []byte
+	Args       []string
 }
 
 // Invocation is the exact child argv for one seeded turn.
@@ -252,16 +180,6 @@ func MergeEnv(base, extra []string) []string {
 	return normalizeEnv(append(append([]string(nil), base...), extra...))
 }
 
-// DispatchReady reports whether this adapter may launch turns at all.
-func (spec Spec) DispatchReady() error { return nil }
-
-// ValidateReadOnly rejects a read-only turn unless the adapter can enforce an
-// OS sandbox over the exact caller argv. Only adapters with a documented OS
-// sandbox override it.
-func (spec Spec) ValidateReadOnly([]string, string) error {
-	return fmt.Errorf("harness %q does not provide a documented OS-enforced read-only sandbox", spec.HarnessKind)
-}
-
 // HasAnyFlag reports whether args carries flag or flag=value.
 func HasAnyFlag(args []string, flags ...string) bool {
 	for _, arg := range args {
@@ -290,21 +208,4 @@ func ExtractModelFlag(args []string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// ProjectEnvAliases maps one projected native config environment to additional
-// names a CLI resolves for the same state directory. The base adapter adds none.
-func (spec Spec) ProjectEnvAliases([]string) []string { return nil }
-
-// Stdio reports the adapter's verified native stdio transport shape.
-func (spec Spec) Stdio() (StdioConfig, error) {
-	if spec.Transport == nil {
-		return StdioConfig{}, fmt.Errorf("%w: %s", ErrTransportUnavailable, spec.HarnessKind)
-	}
-	config := *spec.Transport
-	if config.Executable == "" {
-		config.Executable = spec.Binary
-	}
-	config.Args = append([]string(nil), config.Args...)
-	return config, nil
 }

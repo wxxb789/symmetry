@@ -508,25 +508,21 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	if err := c.beginIO(); err != nil {
+	var transferred uint32
+	deadline, err := c.issue(write, func() error {
+		busy.Store(true)
+		abort.Store(false)
+		*overlapped = windows.Overlapped{HEvent: event}
+		if write {
+			return windows.WriteFile(c.handle, p, &transferred, overlapped)
+		}
+		return windows.ReadFile(c.handle, p, &transferred, overlapped)
+	})
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return 0, err
 	}
 	defer c.ioWG.Done()
-	busy.Store(true)
-	abort.Store(false)
 	defer busy.Store(false)
-	deadline := c.deadline(write)
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
-		return 0, os.ErrDeadlineExceeded
-	}
-	*overlapped = windows.Overlapped{HEvent: event}
-	var transferred uint32
-	var err error
-	if write {
-		err = windows.WriteFile(c.handle, p, &transferred, overlapped)
-	} else {
-		err = windows.ReadFile(c.handle, p, &transferred, overlapped)
-	}
 	if err == nil {
 		var done uint32
 		if err := windows.GetOverlappedResult(c.handle, overlapped, &done, false); err != nil {
@@ -569,18 +565,27 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	return c.finish(int(done), write)
 }
 
-// beginIO registers one in-flight operation under deadlineMu. Close sets
-// closed under the same lock before it waits for ioWG, so an operation either
-// registers before the wait starts or is refused, never after the handle is
-// closed.
-func (c *pipeConn) beginIO() error {
+// issue starts one overlapped operation under deadlineMu, so a concurrent Close
+// or deadline either refuses it here or finds it pending and cancels it; one
+// issued after the cancellation would never be interrupted. Overlapped calls
+// return without blocking. A refused operation reports net.ErrClosed or
+// os.ErrDeadlineExceeded and is not registered; otherwise the caller owns one
+// ioWG.Done and err is the result of start.
+func (c *pipeConn) issue(write bool, start func() error) (time.Time, error) {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	if c.closed {
-		return net.ErrClosed
+		return time.Time{}, net.ErrClosed
+	}
+	deadline := c.readUntil
+	if write {
+		deadline = c.writeUntil
+	}
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return deadline, os.ErrDeadlineExceeded
 	}
 	c.ioWG.Add(1)
-	return nil
+	return deadline, start()
 }
 
 func (c *pipeConn) cancel(overlapped *windows.Overlapped) {
@@ -612,15 +617,6 @@ func (c *pipeConn) ioError(err error, write bool, abort *atomic.Bool) error {
 	default:
 		return err
 	}
-}
-
-func (c *pipeConn) deadline(write bool) time.Time {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	if write {
-		return c.writeUntil
-	}
-	return c.readUntil
 }
 
 // SetDeadline applies to the next operation and cancels one already in flight

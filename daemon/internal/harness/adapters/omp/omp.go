@@ -22,7 +22,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Omp,
 		Binary:      "omp",
-		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -115,17 +114,6 @@ func sortedKeys(values map[string]struct{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// ProjectEnvAliases mirrors OMP's projected PI_CONFIG_DIR into
-// PI_CODING_AGENT_DIR because OMP resolves both names for the same state root.
-func (Adapter) ProjectEnvAliases(env []string) []string {
-	for _, entry := range env {
-		if key, value, ok := strings.Cut(entry, "="); ok && key == "PI_CONFIG_DIR" {
-			return []string{"PI_CODING_AGENT_DIR=" + value}
-		}
-	}
-	return nil
 }
 
 // Collector returns the OMP transcript collector provider. The pi-family

@@ -49,10 +49,10 @@ func Decode(raw []byte) (Frame, error) {
 	if err := json.Unmarshal(raw, &tuple); err != nil {
 		return Frame{}, fmt.Errorf("phx: decode frame: %w", err)
 	}
-	if len(tuple) < 4 {
+	if len(tuple) != 5 {
 		return Frame{}, fmt.Errorf("%w: %d-element tuple", ErrMalformedFrame, len(tuple))
 	}
-	frame := Frame{Payload: json.RawMessage("null")}
+	frame := Frame{Payload: tuple[4]}
 	for index, target := range []*string{&frame.JoinRef, &frame.Ref, &frame.Topic, &frame.Event} {
 		if string(tuple[index]) == "null" {
 			continue
@@ -60,9 +60,6 @@ func Decode(raw []byte) (Frame, error) {
 		if err := json.Unmarshal(tuple[index], target); err != nil {
 			return Frame{}, fmt.Errorf("%w: tuple[%d]: %v", ErrMalformedFrame, index, err)
 		}
-	}
-	if len(tuple) >= 5 {
-		frame.Payload = tuple[4]
 	}
 	return frame, nil
 }

@@ -5,9 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 )
@@ -112,23 +110,6 @@ func formatV2Timestamp(ts time.Time) string {
 	return t.Format("2006-01-02T15:04:05") + "." + frac + "Z"
 }
 
-func parseV2Timestamp(raw string) (time.Time, error) {
-	if len(raw) < 20 || raw[len(raw)-1] != 'Z' {
-		return time.Time{}, fmt.Errorf("%w: invalid timestamp %q", ErrInvalidBatch, raw)
-	}
-	if dot := strings.IndexByte(raw, '.'); dot >= 0 {
-		fracLen := len(raw) - 1 - (dot + 1)
-		if fracLen < 1 || fracLen > 6 {
-			return time.Time{}, fmt.Errorf("%w: timestamp fractional precision out of bounds %q", ErrInvalidBatch, raw)
-		}
-	}
-	parsed, err := time.Parse("2006-01-02T15:04:05.999999Z", raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: invalid timestamp %q", ErrInvalidBatch, raw)
-	}
-	return parsed.UTC(), nil
-}
-
 func wireRunID(runID string) string {
 	if isLowerUUID(runID) {
 		return runID
@@ -197,20 +178,6 @@ func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []Collected
 		batches = append(batches, encoded...)
 	}
 	return batches, nil
-}
-
-// encodeIngestBatchesAtomic splits turns into batches respecting all wire
-// limits (100 turns, 2 MiB decompressed, 512 KiB compressed). Distinct native
-// source records are kept on clean batch boundaries whenever they fit in a
-// batch; when a single valid native record fans out to > 100 derived turns (or
-// exceeds the 2 MiB / 512 KiB wire payload cap), its turns are chunked cleanly
-// into consecutive <= 100-turn batches (P2-2) rather than deadlocking the
-// source.
-func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
-	if err := validateBatchSource(source); err != nil {
-		return nil, err
-	}
-	return encodeIngestBatchesAtomicWithSource(func(int, int) (BatchSource, error) { return source, nil }, incarnationSeq, turns, marks)
 }
 
 func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) (BatchSource, error), incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
@@ -571,248 +538,6 @@ func compressPayload(payload []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// DecodeBoundedArchiveIngestRequest enforces both compressed (512 KiB) and
-// decompressed (2 MiB) ceilings with preallocated, capacity-bounded buffers,
-// decodes the binding v2 ArchiveIngestRequest strictly (rejecting unknown
-// fields), and validates every contract constraint including batch_id.
-func DecodeBoundedArchiveIngestRequest(reader io.Reader) (ArchiveIngestRequest, error) {
-	compressed, ok, err := readBounded(reader, MaxBatchCompressedBytes)
-	if err != nil {
-		return ArchiveIngestRequest{}, err
-	}
-	if !ok {
-		return ArchiveIngestRequest{}, ErrCompressedBatchTooLarge
-	}
-	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	defer gzipReader.Close()
-	decompressed, ok, err := readBounded(gzipReader, MaxBatchDecompressedBytes)
-	if err != nil {
-		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	if !ok {
-		return ArchiveIngestRequest{}, ErrDecompressedBatchTooLarge
-	}
-	req, err := decodeStrictArchiveIngestRequest(decompressed)
-	if err != nil {
-		return ArchiveIngestRequest{}, err
-	}
-	if err := ValidateArchiveIngestRequest(req); err != nil {
-		return ArchiveIngestRequest{}, err
-	}
-	return req, nil
-}
-
-// DecodeBoundedIngestBatch decodes and validates a compressed v2
-// ArchiveIngestRequest and projects its single session into an IngestBatch view
-// for callers and tests inspecting session/turn data.
-func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
-	req, err := DecodeBoundedArchiveIngestRequest(reader)
-	if err != nil {
-		return IngestBatch{}, err
-	}
-	if len(req.Sessions) != 1 || len(req.Sessions[0].Turns) == 0 {
-		return IngestBatch{}, fmt.Errorf("%w: expected single non-empty session", ErrInvalidBatch)
-	}
-	sess := req.Sessions[0]
-	startedAt, err := parseV2Timestamp(sess.StartedAt)
-	if err != nil {
-		return IngestBatch{}, err
-	}
-	incarnation := sess.Turns[0].IncarnationSeq
-	turns := make([]CollectedTurn, len(sess.Turns))
-	for i, wt := range sess.Turns {
-		var occ time.Time
-		if wt.OccurredAt != "" {
-			occ, err = parseV2Timestamp(wt.OccurredAt)
-			if err != nil {
-				return IngestBatch{}, err
-			}
-		}
-		turns[i] = CollectedTurn{
-			SessionID:         sess.NativeSessionID,
-			IncarnationSeq:    wt.IncarnationSeq,
-			TurnSeq:           wt.TurnSeq,
-			NativeEntryID:     wt.NativeEntryID,
-			ParentEntryID:     wt.ParentEntryID,
-			Role:              wt.Role,
-			Model:             wt.Model,
-			ToolName:          wt.ToolName,
-			FilesTouched:      wt.FilesTouched,
-			FilesTouchedText:  FilesTouchedText(wt.FilesTouched),
-			ContentText:       wt.ContentText,
-			ContentSHA256:     wt.ContentSHA256,
-			StructuredPayload: wt.StructuredPayload,
-			ContentTruncated:  wt.ContentTruncated,
-			OmittedBytes:      wt.OmittedBytes,
-			IsImportedSeed:    wt.IsImportedSeed,
-			OccurredAt:        occ,
-		}
-	}
-	seedInc := 0
-	if sess.SeededFromIncarnationSeq != nil {
-		seedInc = *sess.SeededFromIncarnationSeq
-	}
-	seedUpTo := 0
-	if sess.SeededUpToTurnSeq != nil {
-		seedUpTo = *sess.SeededUpToTurnSeq
-	}
-	return IngestBatch{
-		BatchID: req.BatchID,
-		Source: BatchSource{
-			InstanceID:            req.InstanceID,
-			HarnessKind:           sess.HarnessKind,
-			NativeSessionID:       sess.NativeSessionID,
-			Origin:                sess.Origin,
-			RepositorySlug:        sess.RepositorySlug,
-			RunID:                 sess.RunID,
-			GitBranch:             sess.GitBranch,
-			HeadOID:               sess.HeadOID,
-			SeedSourceSessionID:   sess.SeededFromSessionID,
-			SeedSourceHarnessKind: sess.SeededFromHarnessKind,
-			SeedIncarnationSeq:    seedInc,
-			SeedUpToTurnSeq:       seedUpTo,
-			StartedAt:             startedAt,
-		},
-		IncarnationSeq: incarnation,
-		Turns:          turns,
-	}, nil
-}
-
-// readBounded reads at most limit bytes and reports whether the input ended.
-func readBounded(reader io.Reader, limit int) ([]byte, bool, error) {
-	buffer := make([]byte, limit+1)
-	filled := 0
-	for filled < len(buffer) {
-		read, err := reader.Read(buffer[filled:])
-		filled += read
-		if errors.Is(err, io.EOF) {
-			return buffer[:filled], filled <= limit, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	return buffer[:filled], false, nil
-}
-
-// ValidateArchiveIngestRequest enforces every rule of
-// contracts/generated/schemas/archive-ingest-request.schema.json plus batch_id integrity.
-func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
-	if req.SchemaVersion != ArchiveIngestSchemaVersion {
-		return fmt.Errorf("%w: invalid schema_version %q", ErrInvalidBatch, req.SchemaVersion)
-	}
-	if !isLowerUUID(req.InstanceID) {
-		return fmt.Errorf("%w: invalid instance_id %q", ErrInvalidBatch, req.InstanceID)
-	}
-	if !isLowerUUID(req.BatchID) {
-		return fmt.Errorf("%w: invalid batch_id %q", ErrInvalidBatch, req.BatchID)
-	}
-	if len(req.Sessions) < 1 || len(req.Sessions) > 32 {
-		return fmt.Errorf("%w: sessions count %d out of [1,32]", ErrInvalidBatch, len(req.Sessions))
-	}
-	for _, sess := range req.Sessions {
-		if len(sess.NativeSessionID) < 1 || len(sess.NativeSessionID) > 256 {
-			return fmt.Errorf("%w: invalid native_session_id", ErrInvalidBatch)
-		}
-		if !IsValidWireHarnessKind(sess.HarnessKind) {
-			return fmt.Errorf("%w: invalid harness_kind %q", ErrInvalidBatch, sess.HarnessKind)
-		}
-		if !sess.Origin.Valid() {
-			return fmt.Errorf("%w: invalid origin %q", ErrInvalidBatch, sess.Origin)
-		}
-		if len(sess.GitBranch) > 255 {
-			return fmt.Errorf("%w: git_branch exceeds 255 bytes", ErrInvalidBatch)
-		}
-		if sess.HeadOID != "" && !isLowerHexOID(sess.HeadOID) {
-			return fmt.Errorf("%w: invalid head_oid", ErrInvalidBatch)
-		}
-		if _, err := parseV2Timestamp(sess.StartedAt); err != nil {
-			return err
-		}
-		if _, err := parseV2Timestamp(sess.LastActivityAt); err != nil {
-			return err
-		}
-		if len(sess.SeededFromSessionID) > MaxNativeSessionIDBytes {
-			return fmt.Errorf("%w: seeded_from_session_id exceeds 256 bytes", ErrInvalidBatch)
-		}
-		if sess.SeededFromHarnessKind != "" && !IsValidWireHarnessKind(sess.SeededFromHarnessKind) {
-			return fmt.Errorf("%w: invalid seeded_from_harness_kind %q", ErrInvalidBatch, sess.SeededFromHarnessKind)
-		}
-		if sess.Outcome != "" && !isValidSessionOutcome(sess.Outcome) {
-			return fmt.Errorf("%w: invalid outcome %q", ErrInvalidBatch, sess.Outcome)
-		}
-		if sess.SeededFromIncarnationSeq != nil && !isSafeWireSeq(*sess.SeededFromIncarnationSeq) {
-			return fmt.Errorf("%w: invalid seeded_from_incarnation_seq", ErrInvalidBatch)
-		}
-		if sess.SeededUpToTurnSeq != nil && !isSafeWireSeq(*sess.SeededUpToTurnSeq) {
-			return fmt.Errorf("%w: invalid seeded_up_to_turn_seq", ErrInvalidBatch)
-		}
-		if len(sess.Turns) > MaxTurnsPerBatch {
-			return ErrBatchTurnLimit
-		}
-		for _, turn := range sess.Turns {
-			if !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
-				return fmt.Errorf("%w: invalid turn sequence", ErrInvalidBatch)
-			}
-			if !turn.Role.Valid() {
-				return fmt.Errorf("%w: invalid role %q", ErrInvalidBatch, turn.Role)
-			}
-			if len(turn.NativeEntryID) > MaxEntryIDBytes ||
-				len(turn.ParentEntryID) > MaxEntryIDBytes ||
-				len(turn.Model) > MaxModelBytes ||
-				len(turn.ToolName) > MaxToolNameBytes ||
-				len(turn.ContentText) > MaxContentTextBytes ||
-				len(turn.FilesTouched) > MaxFilesTouched {
-				return fmt.Errorf("%w: turn field exceeds cap", ErrInvalidBatch)
-			}
-			if turn.OmittedBytes < 0 || turn.OmittedBytes > MaxPGInt32 {
-				return fmt.Errorf("%w: omitted_bytes out of int32 range", ErrInvalidBatch)
-			}
-			if turn.InputTokens < 0 || turn.InputTokens > MaxSafeWireInteger ||
-				turn.OutputTokens < 0 || turn.OutputTokens > MaxSafeWireInteger ||
-				turn.CostMicroUSD < 0 || turn.CostMicroUSD > MaxSafeWireInteger {
-				return fmt.Errorf("%w: usage metric out of range", ErrInvalidBatch)
-			}
-			if len(turn.StructuredPayload) > 0 {
-				wire := encodedPayloadBytes(turn.StructuredPayload)
-				if wire < 0 || wire > MaxStructuredPayloadBytes {
-					return fmt.Errorf("%w: structured_payload invalid or exceeds cap", ErrInvalidBatch)
-				}
-				if !isJSONObject(turn.StructuredPayload) {
-					return fmt.Errorf("%w: structured_payload must be JSON object", ErrInvalidBatch)
-				}
-			}
-			for _, f := range turn.FilesTouched {
-				if len(f) < 1 || len(f) > 512 {
-					return fmt.Errorf("%w: files_touched path length invalid", ErrInvalidBatch)
-				}
-			}
-			if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
-				return fmt.Errorf("%w: file metadata exceeds cap", ErrInvalidBatch)
-			}
-			if !isHexSHA256(turn.ContentSHA256) {
-				return fmt.Errorf("%w: invalid content_sha256", ErrInvalidBatch)
-			}
-			if turn.OccurredAt != "" {
-				if _, err := parseV2Timestamp(turn.OccurredAt); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	sessionsBytes, err := encodeJSON(req.Sessions)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	if computeBatchUUID(req.InstanceID, sessionsBytes) != req.BatchID {
-		return ErrBatchIDMismatch
-	}
-	return nil
-}
-
 func validateCollectedTurnCaps(turn CollectedTurn) error {
 	if !isSafeWireSeq(turn.TurnSeq) || !isSafeWireSeq(turn.IncarnationSeq) {
 		return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
@@ -842,31 +567,6 @@ func validateCollectedTurnCaps(turn CollectedTurn) error {
 	}
 	if turn.OmittedBytes < 0 || turn.OmittedBytes > MaxPGInt32 {
 		return fmt.Errorf("%w: omitted_bytes out of range", ErrInvalidBatch)
-	}
-	return nil
-}
-
-// ValidateIngestBatch re-checks the batch contract on an IngestBatch view.
-func ValidateIngestBatch(batch IngestBatch) error {
-	if !isLowerUUID(batch.BatchID) || !isSafeWireSeq(batch.IncarnationSeq) {
-		return fmt.Errorf("%w: missing identity", ErrInvalidBatch)
-	}
-	if err := validateBatchSource(batch.Source); err != nil {
-		return err
-	}
-	if len(batch.Turns) == 0 {
-		return fmt.Errorf("%w: empty batch", ErrInvalidBatch)
-	}
-	if len(batch.Turns) > MaxTurnsPerBatch {
-		return ErrBatchTurnLimit
-	}
-	for _, turn := range batch.Turns {
-		if turn.IncarnationSeq != batch.IncarnationSeq || turn.SessionID != batch.Source.NativeSessionID {
-			return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
-		}
-		if err := validateCollectedTurnCaps(turn); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -929,15 +629,6 @@ func validateBatchSource(source BatchSource) error {
 
 func isSafeWireSeq(seq int) bool {
 	return seq >= 1 && seq <= MaxPGInt32
-}
-
-func isValidSessionOutcome(v string) bool {
-	switch v {
-	case "active", "succeeded", "failed", "aborted", "unknown":
-		return true
-	default:
-		return false
-	}
 }
 
 func isJSONObject(raw json.RawMessage) bool {

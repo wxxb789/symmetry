@@ -1,7 +1,9 @@
 import { randomInt } from "node:crypto";
 import path from "node:path";
+import { commandCheck } from "../lib/command-check.ts";
 import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
+import { MIX_DEPS } from "./shared.ts";
 
 const PRODUCTION_ENV: NodeJS.ProcessEnv = Object.freeze({
   MIX_ENV: "prod",
@@ -20,93 +22,58 @@ const controlRoot = (context: HarnessContext): string => path.join(context.root,
 const productionEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...PRODUCTION_ENV, ...overrides });
 
 const checks: Check[] = [
-  {
-    id: "control.deps",
-    title: "mix deps.get",
-    group: "control",
-    async run(context) {
-      assertOk(await context.run("mix", ["deps.get"], { cwd: controlRoot(context), timeoutMs: 600000 }), "mix deps.get");
-      return { status: "PASS" };
-    },
-  },
-  {
+  commandCheck({ id: "control.deps", title: "mix deps.get", group: "control", steps: [MIX_DEPS] }),
+  commandCheck({
     id: "control.compile",
     title: "mix compile --warnings-as-errors",
     group: "control",
-    async run(context) {
-      assertOk(
-        await context.run("mix", ["compile", "--warnings-as-errors"], { cwd: controlRoot(context), timeoutMs: 900000 }),
-        "control compile",
-      );
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [{ label: "control compile", command: "mix", args: ["compile", "--warnings-as-errors"], cwd: "control", timeoutMs: 900000 }],
+  }),
+  commandCheck({
     id: "control.db-baseline",
     title: "fresh PostgreSQL 18 baseline",
     group: "control",
-    async run(context) {
-      assertOk(
-        await context.run("mix", ["ecto.reset", "--quiet"], {
-          cwd: controlRoot(context),
-          env: { MIX_ENV: "test" },
-          timeoutMs: 600000,
-        }),
-        "mix ecto.reset",
-      );
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [{
+      label: "mix ecto.reset", command: "mix", args: ["ecto.reset", "--quiet"], cwd: "control",
+      env: { MIX_ENV: "test" }, timeoutMs: 600000,
+    }],
+  }),
+  commandCheck({
     id: "control.test",
     title: "mix test",
     group: "control",
-    async run(context) {
+    steps: [(context) => {
       const outputFile = context.env.SYMMETRY_CONTROL_TEST_LOG;
-      assertOk(
+      return {
+        label: "control tests",
+        command: "mix",
         // Keep the seed in the command diagnostic even if ExUnit's header falls out of the captured tail.
-        await context.run("mix", ["test", "--seed", String(randomInt(1, 1_000_000))], {
-          cwd: controlRoot(context), env: { MIX_ENV: "test" }, timeoutMs: 1200000,
-          ...(outputFile ? { outputFile } : {}),
-        }),
-        "control tests",
-      );
-      return { status: "PASS" };
-    },
-  },
-  {
+        args: ["test", "--seed", String(randomInt(1, 1_000_000))],
+        cwd: "control", env: { MIX_ENV: "test" }, timeoutMs: 1200000,
+        ...(outputFile ? { outputFile } : {}),
+      };
+    }],
+  }),
+  commandCheck({
     id: "control.prod-compile",
     title: "production compile --warnings-as-errors",
     group: "control",
-    async run(context) {
-      assertOk(
-        await context.run("mix", ["compile", "--warnings-as-errors"], {
-          cwd: controlRoot(context),
-          env: productionEnv(),
-          timeoutMs: 900000,
-        }),
-        "production compile",
-      );
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [{
+      label: "production compile", command: "mix", args: ["compile", "--warnings-as-errors"], cwd: "control",
+      env: productionEnv(), timeoutMs: 900000,
+    }],
+  }),
+  commandCheck({
     id: "control.auth-surface",
-    title: "production auth surface has no dev bypass and no api/v1",
+    title: "production auth surface has no dev bypass",
     group: "control",
-    async run(context) {
-      const script = path.join(context.root, ".harness", "checks", "prod-auth-surface.exs");
-      const result = assertOk(
-        await context.run("mix", ["run", "--no-start", script], {
-          cwd: controlRoot(context),
-          env: productionEnv(),
-          timeoutMs: 300000,
-        }),
-        "production auth surface",
-      );
-      return { status: "PASS", detail: result.stdout.trim().split("\n").at(-1) ?? "" };
-    },
-  },
+    steps: [{
+      label: "production auth surface", command: "mix",
+      args: ["run", "--no-start", "../.harness/checks/prod-auth-surface.exs"],
+      cwd: "control", env: productionEnv(), timeoutMs: 300000,
+    }],
+    detail: (_context, last) => last.stdout.trim().split("\n").at(-1) ?? "",
+  }),
   {
     id: "control.runtime-guards",
     title: "production runtime refuses dev bypass and blank Entra configuration",

@@ -159,7 +159,7 @@ model WorkroomRelayTransferView {
   candidate_oid: LooseGitOid;
   @pattern("^([0-9a-f]{64}|)$")
   file_manifest_sha256: string;
-  manifest: Record<unknown>;
+  manifest: RelayManifest;
   excluded_paths: string[];
   @minLength(1)
   @maxLength(32)

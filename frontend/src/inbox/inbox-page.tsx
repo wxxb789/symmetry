@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, For, onSettled, Show } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
-import { fetchInbox, formatApiError } from "../lib/portal-api.ts";
+import { createPageRead } from "../lib/page-read.ts";
+import { fetchInbox } from "../lib/portal-api.ts";
 import { portalPath } from "../lib/portal-path.ts";
-import type { InboxItem, InboxResponse } from "../lib/portal-schemas.ts";
+import type { InboxItem, InboxResponse } from "../lib/contract.ts";
 import { Segmented } from "../primitives/tabs.tsx";
 
 const FILTERS = [
@@ -258,26 +259,7 @@ export function InboxView(props: InboxViewProps): JSX.Element {
 }
 
 export default function InboxPage(): JSX.Element {
-  const [data, setData] = createSignal<InboxResponse | null>(null);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
+  const inbox = createPageRead("Failed to load inbox", fetchInbox);
 
-  const load = (signal?: AbortSignal): void => {
-    setLoading(true);
-    setError(null);
-    void fetchInbox(signal).then((res) => {
-      if (signal?.aborted) return;
-      setLoading(false);
-      if (res.ok) setData(res.data);
-      else setError(formatApiError(res.error, "Failed to load inbox"));
-    });
-  };
-
-  onSettled(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  });
-
-  return <InboxView data={data()} loading={loading()} error={error()} onRefresh={() => load()} />;
+  return <InboxView data={inbox.data()} loading={inbox.loading()} error={inbox.error()} onRefresh={inbox.reload} />;
 }

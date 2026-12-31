@@ -15,8 +15,9 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/inproc"
-	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
@@ -60,7 +61,7 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	if handoff.WorktreeID != *worktreeID || handoff.FromRunID != *fromRunID || handoff.ToAgentProfile != *targetKind {
 		return fmt.Errorf("switch %s Control handoff mismatch (wt=%s run=%s target=%s)", *switchID, handoff.WorktreeID, handoff.FromRunID, handoff.ToAgentProfile)
 	}
-	identity, err := registeredWriterIdentity(ctx, rt, handoff.LocalWorktreeID)
+	identity, err := rt.execution().WriterWorktree(ctx, handoff.LocalWorktreeID)
 	if err != nil {
 		return fmt.Errorf("resolve registered switch worktree: %w", err)
 	}
@@ -121,16 +122,13 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 
 	// Only a real OS stop for the Control-named Run and claim can seed a switch.
 	stopObserver := func(stopCtx context.Context) (agentswitch.ObservedStopInfo, error) {
-		release, err := rt.store.WorktreeReleaseFor(stopCtx, identity.WorktreeID, *fromRunID)
+		proof, err := rt.execution().ObservedStop(stopCtx, identity.WorktreeID, *fromRunID, expectedClaimID)
 		if err != nil {
 			return agentswitch.ObservedStopInfo{}, err
 		}
-		if release == nil || release.OSMechanism == "" || release.Pid <= 0 || release.ClaimID != expectedClaimID {
-			return agentswitch.ObservedStopInfo{}, agentswitch.ErrStopUnproven
-		}
 		return agentswitch.ObservedStopInfo{
-			Proof: worktreeStopProof(release), SourceSession: nativeSourceSession,
-			SourceProvider: *sourceProvider, SourceOffset: nativeSourceOffset, ClaimID: release.ClaimID,
+			Proof: proof, SourceSession: nativeSourceSession,
+			SourceProvider: *sourceProvider, SourceOffset: nativeSourceOffset, ClaimID: proof.ClaimId,
 		}, nil
 	}
 
@@ -253,30 +251,24 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		return err
 	}
 
-	stopOutboxID := "stop_proof:" + *switchID
-	completionOutboxID := "switch_completion:" + *switchID
-	stopPayload, completionBody, err := rt.journalCanonicalOutboxPair(
-		ctx,
-		stopOutboxID, replay.StopProofKind(*switchID), rawStopPayload,
-		completionOutboxID, replay.SwitchCompletionKind(*switchID), rawCompletionBody,
+	receipts := rt.outbox()
+	entries, err := receipts.Journal(ctx,
+		outbox.StopProof(*switchID, rawStopPayload),
+		outbox.SwitchCompletion(*switchID, rawCompletionBody),
 	)
 	if err != nil {
 		return err
 	}
 
-	if _, err := rt.client.SubmitReceipt(ctx, rt.token, "stop_proof", *switchID, stopPayload); err != nil {
+	// Sending a stop proof also releases the local writer claim it proves.
+	if _, err := receipts.Send(ctx, entries[0]); err != nil {
 		return fmt.Errorf("submit stop proof (journaled for replay): %w", err)
 	}
-	if err := acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), identity.WorktreeID, *fromRunID, result.StopProof); err != nil {
-		return fmt.Errorf("acknowledge local worktree release after switch stop proof: %w", err)
-	}
-	_ = rt.store.AckOutbox(ctx, stopOutboxID)
-
-	ack, err := rt.client.SubmitSwitchCompletion(ctx, rt.token, *switchID, completionBody)
+	delivery, err := receipts.Send(ctx, entries[1])
 	if err != nil {
 		return fmt.Errorf("submit switch completion (journaled for replay): %w", err)
 	}
-	_ = rt.store.AckOutbox(ctx, completionOutboxID)
+	ack := delivery.Completion
 
 	// P1-01 & P2-05: When `-- <argv...>` is supplied, admit the EXACT `wake_request_id`
 	// emitted by Control's switch completion, pass the REAL live relay sink & client
@@ -285,16 +277,17 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	// actually launches and consumes the seed!
 	argv := flags.Args()
 	if len(argv) > 0 && effectiveWorkroomID != "" && ack.State == "completed" {
-		admitted, releaseAdmission, admitErr := admitSwitchTargetWriter(ctx, rt, effectiveWorkroomID, ack.WakeRequestID, *targetKind, identity.WorktreeID)
+		target, admitErr := rt.execution().Admit(ctx, effectiveWorkroomID, control.AdmitRequest{
+			RequestID: ack.WakeRequestID, TargetAgentProfile: *targetKind, LocalWorktreeID: identity.WorktreeID,
+		})
 		if admitErr != nil {
 			return fmt.Errorf("admit replacement writer %s after switch: %w", *targetKind, admitErr)
 		}
-		defer releaseAdmission()
 		convertedHome := ""
 		if result.Fidelity.Converted && result.Fidelity.Installed {
 			convertedHome = filepath.Join(stagingRoot, *switchID)
 		}
-		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, argv, sink, liveClient, stdout)
+		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, target, identity.Toplevel, result.SeedPath, convertedHome, argv, sink, liveClient, stdout)
 		// P2-05: Only report `resumed: true` when B actually ran a real native converted
 		// session (NOT Constructed Context fallback, NOT on embedded process error!) with
 		// an adapter-observed native session ID matching the seeded target session, AND
@@ -303,28 +296,20 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 			turnErr == nil && turnOutcome.ProcessExitErr == nil && turnOutcome.ObservedSessionID != "" {
 			nativeResumed := result.Fidelity.SeededTargetSession == "" || turnOutcome.ObservedSessionID == result.Fidelity.SeededTargetSession
 			resumePayload := map[string]any{
-				"run_id":            admitted.RunID,
+				"run_id":            target.RunID,
 				"turn_id":           turnOutcome.TurnID,
 				"native_session_id": turnOutcome.ObservedSessionID,
 				"resumed":           nativeResumed,
 			}
 			rawResume, mErr := json.Marshal(resumePayload)
 			if mErr == nil {
-				scrubbedResume, sErr := rt.scrubStructured(rawResume)
-				if sErr != nil && turnErr == nil {
-					return fmt.Errorf("scrub switch resumed payload: %w", sErr)
+				resumed, jErr := receipts.Journal(ctx, outbox.SwitchResumed(*switchID, rawResume))
+				if jErr != nil && turnErr == nil {
+					return fmt.Errorf("journal switch resumed outbox: %w", jErr)
 				}
-				if sErr == nil {
-					resumeOutboxID := "switch_resumed:" + *switchID
-					if jErr := rt.journalOutbox(ctx, resumeOutboxID, replay.SwitchResumedKind(*switchID), scrubbedResume); jErr != nil && turnErr == nil {
-						return fmt.Errorf("journal switch resumed outbox: %w", jErr)
-					}
-					if rErr := rt.client.SubmitSwitchResumedBody(ctx, rt.token, *switchID, scrubbedResume); rErr != nil {
-						if turnErr == nil {
-							return fmt.Errorf("record verified switch resumed state (journaled for replay): %w", rErr)
-						}
-					} else {
-						_ = rt.store.AckOutbox(ctx, resumeOutboxID)
+				if jErr == nil {
+					if _, rErr := receipts.Send(ctx, resumed[0]); rErr != nil && turnErr == nil {
+						return fmt.Errorf("record verified switch resumed state (journaled for replay): %w", rErr)
 					}
 				}
 			}
@@ -340,69 +325,6 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		"seed_path":       result.SeedPath,
 		"replayed":        ack.Replayed,
 	})
-}
-
-// admitSwitchTargetWriter is the switch-target writer entry point: it uses the
-// same journaled local reservation and UUIDv7 claim_id admission as interactive
-// and GDD writer entries.
-func admitSwitchTargetWriter(ctx context.Context, rt *daemonRuntime, workroomID, wakeRequestID, targetKind, localWorktreeID string) (*control.AdmittedRun, func(), error) {
-	return admitWorkroom(ctx, rt, workroomID, control.AdmitRequest{
-		RequestID: wakeRequestID, TargetAgentProfile: targetKind, LocalWorktreeID: localWorktreeID,
-	})
-}
-
-// acknowledgeSwitchStopProofRelease acknowledges the exact local `worktree_releases`
-// row (and clears only the matching `local_worktree_locks` row + stopped run-env dir)
-// ONLY AFTER Control durably accepted the matching switch stop-proof or completion.
-// Missing local release rows are ignored so a switch without a local release record
-// (or an already-acknowledged replay) stays idempotent.
-func acknowledgeSwitchStopProofRelease(
-	ctx context.Context,
-	store *state.Store,
-	enrollmentScope string,
-	localWorktreeID string,
-	fromRunID string,
-	proof agentswitch.StopProof,
-) error {
-	if localWorktreeID == "" || fromRunID == "" || !proof.WaitStopped || proof.RunId != fromRunID {
-		return state.ErrWorktreeReleaseNotProven
-	}
-	release, err := store.WorktreeReleaseFor(ctx, localWorktreeID, fromRunID)
-	if err != nil {
-		return err
-	}
-	if release == nil || release.ClaimID != proof.ClaimId || release.OSMechanism != proof.OsMechanism {
-		return state.ErrWorktreeReleaseNotProven
-	}
-	purgeErr := purgeStaleLaunchRunEnv(enrollmentScope, release.OwnerRunID, release.LaunchID)
-	return errors.Join(purgeErr, store.AcknowledgeWriterStop(ctx, *release))
-}
-
-// settleSwitchStopProofReleaseForRunner reconciles the matching local `worktree_releases`
-// row during `symmetryd recover` once Control durably accepts a replayed `stop_proof` or
-// `switch_completion` outbox receipt.
-func settleSwitchStopProofReleaseForRunner(rt *daemonRuntime) replay.ReceiptAcceptedHook {
-	return func(ctx context.Context, kind, switchID string, body []byte) error {
-		if kind != replay.StopProofKindPrefix && kind != replay.SwitchCompletionKindPrefix {
-			return nil
-		}
-		var envelope struct {
-			StopProof agentswitch.StopProof `json:"stop_proof"`
-		}
-		if err := json.Unmarshal(body, &envelope); err != nil || envelope.StopProof.RunId == "" {
-			return nil
-		}
-		attempt, err := rt.store.SwitchSeedAttempt(ctx, switchID)
-		if err != nil || attempt == nil || attempt.LocalWorktreeID == "" {
-			return err
-		}
-		// VerifyAndBindEnrollmentScope checks the active scope non-destructively so
-		// recover fails closed on empty/mismatched scopes instead of deleting pending rows.
-		if err := rt.store.VerifyAndBindEnrollmentScope(ctx, rt.enrollment.Scope()); err != nil {
-			return err
-		}
-		return acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), attempt.LocalWorktreeID, envelope.StopProof.RunId, envelope.StopProof)
-	}
 }
 
 func runWorkroomStageRelay(ctx context.Context, args []string, stdout io.Writer) error {
@@ -574,7 +496,7 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 
 	importFenceID := "relay-import:" + *transferID
 	releaseLocalFence := func() error {
-		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		relCtx, cancel := supervise.Detached(ctx)
 		defer cancel()
 		err := rt.store.ReleaseLocalWorktreeLock(relCtx, identity.WorktreeID, importFenceID)
 		if err != nil && errors.Is(err, state.ErrWorktreeLockOwner) {

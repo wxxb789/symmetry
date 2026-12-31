@@ -85,7 +85,6 @@ enum ErrorCode {
   producer_mismatch: "producer_mismatch",
   project_mismatch: "project_mismatch",
   project_not_found: "project_not_found",
-  protocol_retired: "protocol_retired",
   protocol_version_mismatch: "protocol_version_mismatch",
   provider_not_configured: "provider_not_configured",
   recall_token_rejected: "recall_token_rejected",
@@ -329,7 +328,6 @@ model ErrorCatalog {
   producer_mismatch: "never";
   project_mismatch: "never";
   project_not_found: "never";
-  protocol_retired: "never";
   protocol_version_mismatch: "never";
   provider_not_configured: "never";
   recall_token_rejected: "never";

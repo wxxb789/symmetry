@@ -12,8 +12,8 @@ Follow the root contract, [design decisions](../docs/design/README.md),
   indexes, and check constraints are the authority; process memory is never durable truth.
 - Never call a provider, model, or harness inside an open database transaction. Commit state and
   durable wakeups together; publish notifications after commit.
-- The v2 wire contracts (`contracts/spec/*.tsp` compiling to Draft 2020-12 via `jsv` with format
-  assertions in Goal `0024`, replacing hand-authored `contracts/v2/` Draft 7) plus
+- The v2 wire contracts (`contracts/spec/*.tsp` compiling to Draft 2020-12, validated by `jsv`
+  with format assertions) plus
   `SymmetryControl.Contracts.RawJson` are the wire boundary. Scan raw bytes before decoding:
   duplicate members, invalid UTF-8, and unsafe integers are `400 malformed_wire_json`. Never add
   a lenient decoder path.
@@ -25,7 +25,10 @@ Follow the root contract, [design decisions](../docs/design/README.md),
 - Use `Req` for outbound HTTP with `redirect: false` on credential-bearing calls. `joken_jwks`
   owns JWKS polling; do not add a second poller. `cloak_ecto` owns team-secret encryption with the
   ordered `[primary, ...retired]` key ring.
-- `/api/v1/*` is retired with `410 protocol_retired`; extend `/api/v2/*` and the `/socket` channels.
+- Extend `/api/v2/*` and the `/socket` channels.
+- No compatibility before 1.0 ([ADR 0006](../docs/adr/0006-pre-1-0-no-compatibility.md)): a schema
+  change edits the baseline in `priv/repo/migrations/` and needs `mix ecto.reset`; delete old
+  shapes instead of tolerating them.
 
 From `control/`: `mix format --check-formatted`, `mix compile --warnings-as-errors`,
 `mix test` against PostgreSQL 18, and `MIX_ENV=prod mix compile --warnings-as-errors` when

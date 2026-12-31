@@ -11,7 +11,8 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
     environment: "node",
-    testTimeout: 60_000,
+    setupFiles: ["src/test-support/setup.ts"],
+    testTimeout: 10_000,
     ...(disableToolCaches ? { cache: false, fsModuleCache: false } : {}),
     ...(toolCacheDir ? { fsModuleCachePath: path.join(toolCacheDir, "vitest-fs") } : {}),
   },

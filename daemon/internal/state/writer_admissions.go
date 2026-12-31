@@ -179,6 +179,23 @@ func (s *Store) RecordNoLaunchStop(ctx context.Context, worktreeID, runID, claim
 	})
 }
 
+// RecordFailedLaunchStop is RecordNoLaunchStop for a launch whose barrier is
+// still up although the supervisor confirmed that no child ever existed. It
+// retires the barrier and journals the NoLaunchStop in one transaction. Only the
+// live owner of the launch knows that; recovery must never call it.
+func (s *Store) RecordFailedLaunchStop(ctx context.Context, worktreeID, runID, claimID string, body []byte) error {
+	return s.admissionUpdate(ctx, func(tx *sql.Tx) error {
+		if err := expectAdmissionRow(tx.ExecContext(ctx, `UPDATE writer_admissions SET phase = 'no_launch', no_launch_body = ?
+ WHERE claim_id = ? AND run_id = ? AND worktree_id = ? AND phase = 'launching'`,
+			body, claimID, runID, worktreeID)); err != nil {
+			return err
+		}
+		return expectAdmissionRow(tx.ExecContext(ctx, `UPDATE local_worktree_locks SET launch_state = 'stopped', updated_at = ?
+ WHERE worktree_id = ? AND owner_run_id = ? AND claim_id = ? AND launch_state = 'started'`,
+			formatTime(time.Now().UTC()), worktreeID, runID, claimID))
+	})
+}
+
 func (s *Store) AckNoLaunchStop(ctx context.Context, a AdmissionJournal) error {
 	return s.admissionUpdate(ctx, func(tx *sql.Tx) error {
 		if err := expectAdmissionRow(tx.ExecContext(ctx, `UPDATE writer_admissions SET phase = 'stopped'
@@ -193,13 +210,23 @@ func (s *Store) AckNoLaunchStop(ctx context.Context, a AdmissionJournal) error {
 }
 
 func (s *Store) PendingAdmissions(ctx context.Context) ([]AdmissionJournal, error) {
+	return s.listAdmissions(ctx, `phase IN ('reserved','admitted','no_launch')`)
+}
+
+// LaunchingAdmissions lists writers whose launch barrier is up: either live, or
+// left with no Stop Fact and therefore still holding the Writer Lock.
+func (s *Store) LaunchingAdmissions(ctx context.Context) ([]AdmissionJournal, error) {
+	return s.listAdmissions(ctx, `phase = 'launching'`)
+}
+
+func (s *Store) listAdmissions(ctx context.Context, where string) ([]AdmissionJournal, error) {
 	tx, err := s.beginScopedRead(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT `+pendingAdmissionColumns+`
- FROM writer_admissions WHERE phase IN ('reserved','admitted','no_launch') ORDER BY claim_id`)
+ FROM writer_admissions WHERE `+where+` ORDER BY claim_id`)
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -264,8 +291,8 @@ func (s *Store) RecordWriterStop(ctx context.Context, rel WorktreeRelease) error
 			rel.ProvenAt = now
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO worktree_releases
- (worktree_id, owner_run_id, owner_session_id, claim_id, os_mechanism, pid, proven_at, ready_for_release, task_id, worktree_path)
- VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)`, rel.WorktreeID, rel.OwnerRunID, rel.ClaimID, rel.OSMechanism,
+ (worktree_id, owner_run_id, claim_id, os_mechanism, pid, proven_at, ready_for_release, task_id, worktree_path)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, rel.WorktreeID, rel.OwnerRunID, rel.ClaimID, rel.OSMechanism,
 			rel.Pid, formatTime(rel.ProvenAt), !rel.EvidencePending, rel.TaskID, rel.WorktreePath)
 		return classify(err)
 	})

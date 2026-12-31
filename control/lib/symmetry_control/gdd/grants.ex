@@ -8,18 +8,20 @@ defmodule SymmetryControl.Gdd.Grants do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.RoomAccess
 
   @oid_regex ~r/^([0-9a-f]{40}|[0-9a-f]{64})$/
 
-  @active_agent_run_states ["claimed", "running", "stopping"]
+  @active_agent_run_states Run.active_states()
   @agent_run_kinds ["gdd_stage", "gate_check", "external_effect"]
 
   @doc """
@@ -33,12 +35,13 @@ defmodule SymmetryControl.Gdd.Grants do
     provider = Params.get(attrs, :provider)
     destination_repo = Params.get(attrs, :destination_repo)
     target_branch = Params.get(attrs, :target_branch)
-    actor = (cred.user && (cred.user.email || cred.user.name)) || cred.user_id
+    actor = grant_actor(cred)
 
     with {:ok, task_uuid} <- Ecto.UUID.cast(task_id),
-         true <- is_binary(action_key) and byte_size(action_key) in 8..256,
+         true <- is_binary(action_key) and byte_size(action_key) in 8..255,
          true <- provider in ["github", "azure_devops"],
-         true <- is_binary(destination_repo) and String.trim(destination_repo) != "",
+         true <-
+           is_binary(destination_repo) and String.trim(destination_repo) != "" and byte_size(destination_repo) <= 255,
          true <- Advance.valid_branch?(target_branch) do
       Repo.transaction(fn ->
         {task, room} = Command.lock_task_and_room_by_task!(task_uuid)
@@ -99,6 +102,12 @@ defmodule SymmetryControl.Gdd.Grants do
   end
 
   def grant_human_confirmation(_task_id, _cred, _attrs), do: {:error, :unauthorized_credential_class}
+
+  # `email` is nullable; the result fits `granted_by_actor varchar(255)`.
+  defp grant_actor(%Credential{user: user, user_id: user_id}) do
+    named = user && Enum.find([user.email, user.display_name], &(is_binary(&1) and String.trim(&1) != ""))
+    Bounds.trim_utf8(named || user_id, 255)
+  end
 
   @doc "Attaches any persisted human confirmation grant matching `(task_id, action_key)`."
   @spec attach_human_grant(map()) :: map()
@@ -224,14 +233,7 @@ defmodule SymmetryControl.Gdd.Grants do
          {:ok, _instance_uuid} <- Ecto.UUID.cast(instance_id),
          true <- is_binary(subject_commit_oid) and Regex.match?(@oid_regex, subject_commit_oid) do
       Repo.transaction(fn ->
-        # The single Run Fence owns the canonical `task -> room -> run -> request -> lease`
-        # lock head and the lease/epoch verification, so freezing never inverts lock order.
-        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id, opts)
-
-        fence
-        |> Fence.verify_identity!(fence_attrs)
-        |> Fence.verify_lease_binding!()
-
+        fence = Fence.lock_instance!(run_uuid, instance_id, fence_attrs, opts)
         run = fence.run
         request = fence.request
         now = Clock.now()

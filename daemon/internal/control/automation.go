@@ -164,11 +164,6 @@ func (c *Client) CreateGddIntent(ctx context.Context, instanceToken string, req 
 	return &intent, nil
 }
 
-// ListPendingPrReviews lists review requests ready for this dedicated automation poster.
-func (c *Client) ListPendingPrReviews(ctx context.Context, instanceToken string, limit int) ([]PendingPrReview, error) {
-	return c.ListPendingPrReviewsWithPrefer(ctx, instanceToken, limit, "")
-}
-
 // ListPendingPrReviewsWithPrefer lists pending review requests with an optional queue
 // preference ("readback" or "fresh") so `limit=1` callers can alternate cleanly (R3-P1-01).
 func (c *Client) ListPendingPrReviewsWithPrefer(ctx context.Context, instanceToken string, limit int, prefer string) ([]PendingPrReview, error) {
@@ -242,21 +237,6 @@ func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, ru
 		return nil, err
 	}
 	return &intent, nil
-}
-
-// SubmitEffectReceipt reports a schema-valid `gdd-publication-result` or `gdd_stage_receipt`
-// to `PUT /api/v2/receipts/effects/:action_key`.
-func (c *Client) SubmitEffectReceipt(ctx context.Context, instanceToken, actionKey string, receipt map[string]any) (*ReceiptAck, error) {
-	body, err := json.Marshal(receipt)
-	if err != nil {
-		return nil, err
-	}
-	path := "/api/v2/receipts/effects/" + url.PathEscape(actionKey)
-	var ack ReceiptAck
-	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
-		return nil, err
-	}
-	return &ack, nil
 }
 
 // ReconcileGddIntent reports a provider readback receipt for a fenced GDD intent.

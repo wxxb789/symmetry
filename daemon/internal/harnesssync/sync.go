@@ -48,18 +48,6 @@ type SyncPlan struct {
 	Actions        []PlanAction
 }
 
-// Blocked reports whether any action needs approval, a merge, or conflict
-// resolution before projection is complete.
-func (plan SyncPlan) Blocked() bool {
-	for _, action := range plan.Actions {
-		switch action.Action {
-		case ActionPendingApproval, ActionMergeRequired, ActionConflict:
-			return true
-		}
-	}
-	return false
-}
-
 // AppliedAction records one applied or explicitly skipped decision.
 type AppliedAction struct {
 	ArtifactID    string
@@ -729,6 +717,14 @@ func writeFileAtomically(root *os.Root, relative string, content []byte, mode fs
 	if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
 		_ = parentRoot.Remove(temporary)
 		return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, relative)
+	}
+	// Windows refuses to rename over a read-only file, which would leave a
+	// mode-only drift unrepairable.
+	if info, iErr := parentRoot.Lstat(baseName); iErr == nil && info.Mode().Perm()&0o200 == 0 {
+		if err := parentRoot.Chmod(baseName, info.Mode().Perm()|0o200); err != nil {
+			_ = parentRoot.Remove(temporary)
+			return err
+		}
 	}
 	if err := parentRoot.Rename(temporary, baseName); err != nil {
 		_ = parentRoot.Remove(temporary)

@@ -1,8 +1,28 @@
 {
   "has_newer": false,
   "has_older": false,
-  "session": {},
+  "session": {
+    "files_touched": [],
+    "git_branch": null,
+    "harness_kind": "codex",
+    "harness_version": null,
+    "head_oid": null,
+    "incarnation_seq": 1,
+    "last_activity_at": "2026-12-26T00:00:00Z",
+    "member_name": "a",
+    "native_session_id": "a",
+    "origin": "a",
+    "origin_kind": "a",
+    "outcome": "unknown",
+    "project_id": "00000000-0000-7000-8000-000000000000",
+    "project_slug": "a",
+    "session_id": "00000000-0000-7000-8000-000000000000",
+    "started_at": "2026-12-26T00:00:00Z",
+    "title": "a",
+    "turn_count": 0,
+    "user_id": "00000000-0000-7000-8000-000000000000"
+  },
   "turns": [],
-  "window_end_seq": 0,
-  "window_start_seq": 0
+  "window_end_seq": null,
+  "window_start_seq": null
 }

@@ -1,0 +1,4634 @@
+[
+  {
+    "key": "raw/valid/basic.json",
+    "path": "fixtures/raw/valid/basic.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "ok",
+    "code": null
+  },
+  {
+    "key": "raw/valid/escapes.json",
+    "path": "fixtures/raw/valid/escapes.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "ok",
+    "code": null
+  },
+  {
+    "key": "raw/valid/safe-integer-bounds.json",
+    "path": "fixtures/raw/valid/safe-integer-bounds.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "ok",
+    "code": null
+  },
+  {
+    "key": "raw/invalid/deep-nesting.json",
+    "path": "fixtures/raw/invalid/deep-nesting.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/duplicate-key-nested.json",
+    "path": "fixtures/raw/invalid/duplicate-key-nested.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "duplicate_key",
+    "code": "duplicate_key"
+  },
+  {
+    "key": "raw/invalid/duplicate-key-top.json",
+    "path": "fixtures/raw/invalid/duplicate-key-top.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "duplicate_key",
+    "code": "duplicate_key"
+  },
+  {
+    "key": "raw/invalid/embedded-sign-nested.json",
+    "path": "fixtures/raw/invalid/embedded-sign-nested.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/embedded-sign-top.json",
+    "path": "fixtures/raw/invalid/embedded-sign-top.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/incomplete-exponent-nested.json",
+    "path": "fixtures/raw/invalid/incomplete-exponent-nested.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/incomplete-exponent-top.json",
+    "path": "fixtures/raw/invalid/incomplete-exponent-top.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/invalid-escape.json",
+    "path": "fixtures/raw/invalid/invalid-escape.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/invalid-utf8.json",
+    "path": "fixtures/raw/invalid/invalid-utf8.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_utf8",
+    "code": "invalid_utf8"
+  },
+  {
+    "key": "raw/invalid/leading-zero-nested.json",
+    "path": "fixtures/raw/invalid/leading-zero-nested.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/leading-zero-top.json",
+    "path": "fixtures/raw/invalid/leading-zero-top.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/lone-high-surrogate.json",
+    "path": "fixtures/raw/invalid/lone-high-surrogate.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_utf8",
+    "code": "invalid_utf8"
+  },
+  {
+    "key": "raw/invalid/lone-low-surrogate.json",
+    "path": "fixtures/raw/invalid/lone-low-surrogate.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_utf8",
+    "code": "invalid_utf8"
+  },
+  {
+    "key": "raw/invalid/malformed-surrogate-pair.json",
+    "path": "fixtures/raw/invalid/malformed-surrogate-pair.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_utf8",
+    "code": "invalid_utf8"
+  },
+  {
+    "key": "raw/invalid/negative-exponent-overflow.json",
+    "path": "fixtures/raw/invalid/negative-exponent-overflow.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/nonfinite-exponent.json",
+    "path": "fixtures/raw/invalid/nonfinite-exponent.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "raw/invalid/oversized.json",
+    "path": "fixtures/raw/invalid/oversized.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "payload_too_large",
+    "code": "payload_too_large"
+  },
+  {
+    "key": "raw/invalid/trailing-garbage.json",
+    "path": "fixtures/raw/invalid/trailing-garbage.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "trailing_data",
+    "code": "trailing_data"
+  },
+  {
+    "key": "raw/invalid/unsafe-integer.json",
+    "path": "fixtures/raw/invalid/unsafe-integer.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "unsafe_integer",
+    "code": "unsafe_integer"
+  },
+  {
+    "key": "raw/invalid/unsafe-negative-integer.json",
+    "path": "fixtures/raw/invalid/unsafe-negative-integer.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "unsafe_integer",
+    "code": "unsafe_integer"
+  },
+  {
+    "key": "raw/invalid/unterminated-string.json",
+    "path": "fixtures/raw/invalid/unterminated-string.json",
+    "kind": "raw",
+    "schema": null,
+    "verdict": "invalid_json",
+    "code": "invalid_json"
+  },
+  {
+    "key": "schema/approval-request/valid/generated.json",
+    "path": "fixtures/schema/approval-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "approval-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/approval-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/approval-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "approval-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/approve-tool-request/valid/generated.json",
+    "path": "fixtures/schema/approve-tool-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "approve-tool-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/approve-tool-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/approve-tool-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "approve-tool-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-dream-receipt/valid/generated.json",
+    "path": "fixtures/schema/archive-dream-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-dream-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-dream-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-dream-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-dream-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-dream-request/valid/generated.json",
+    "path": "fixtures/schema/archive-dream-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-dream-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-dream-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-dream-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-dream-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-request/valid/basic.json",
+    "path": "fixtures/schema/archive-ingest-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "archive-ingest-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-ingest-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-ingest-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-request/invalid/empty-sessions.json",
+    "path": "fixtures/schema/archive-ingest-request/invalid/empty-sessions.json",
+    "kind": "schema",
+    "schema": "archive-ingest-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-request/invalid/missing-batch-id.json",
+    "path": "fixtures/schema/archive-ingest-request/invalid/missing-batch-id.json",
+    "kind": "schema",
+    "schema": "archive-ingest-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-response/valid/basic.json",
+    "path": "fixtures/schema/archive-ingest-response/valid/basic.json",
+    "kind": "schema",
+    "schema": "archive-ingest-response",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-response/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-ingest-response/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-ingest-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-ingest-response/invalid/missing-batch-id.json",
+    "path": "fixtures/schema/archive-ingest-response/invalid/missing-batch-id.json",
+    "kind": "schema",
+    "schema": "archive-ingest-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-list/valid/generated.json",
+    "path": "fixtures/schema/archive-memory-note-list/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-list",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-list/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-memory-note-list/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-list",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-revision-view/valid/generated.json",
+    "path": "fixtures/schema/archive-memory-note-revision-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-revision-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-revision-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-memory-note-revision-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-revision-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-summary/valid/generated.json",
+    "path": "fixtures/schema/archive-memory-note-summary/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-summary",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-memory-note-summary/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-memory-note-summary/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-memory-note-summary",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-mutation-request/valid/generated.json",
+    "path": "fixtures/schema/archive-mutation-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-mutation-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-mutation-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-mutation-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-mutation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-quarantine-receipt/valid/generated.json",
+    "path": "fixtures/schema/archive-quarantine-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-quarantine-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-quarantine-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-quarantine-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-quarantine-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-quarantine-request/valid/generated.json",
+    "path": "fixtures/schema/archive-quarantine-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-quarantine-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-quarantine-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-quarantine-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-quarantine-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-search-receipt/valid/generated.json",
+    "path": "fixtures/schema/archive-search-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-search-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-search-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-search-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-search-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-search-request/valid/generated.json",
+    "path": "fixtures/schema/archive-search-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-search-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-search-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-search-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-search-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/archive-supersede-note-view/valid/generated.json",
+    "path": "fixtures/schema/archive-supersede-note-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "archive-supersede-note-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/archive-supersede-note-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/archive-supersede-note-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "archive-supersede-note-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/artifact-pin-request/valid/generated.json",
+    "path": "fixtures/schema/artifact-pin-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "artifact-pin-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/artifact-pin-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/artifact-pin-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "artifact-pin-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-config/valid/basic.json",
+    "path": "fixtures/schema/auth-config/valid/basic.json",
+    "kind": "schema",
+    "schema": "auth-config",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-config/invalid/__unexpected.json",
+    "path": "fixtures/schema/auth-config/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "auth-config",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-config/invalid/unknown-field.json",
+    "path": "fixtures/schema/auth-config/invalid/unknown-field.json",
+    "kind": "schema",
+    "schema": "auth-config",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-config/invalid/version-mismatch.json",
+    "path": "fixtures/schema/auth-config/invalid/version-mismatch.json",
+    "kind": "schema",
+    "schema": "auth-config",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/absent-email.json",
+    "path": "fixtures/schema/auth-session/valid/absent-email.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/astral-unicode-limit.json",
+    "path": "fixtures/schema/auth-session/valid/astral-unicode-limit.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/basic.json",
+    "path": "fixtures/schema/auth-session/valid/basic.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/combining-mark-limit.json",
+    "path": "fixtures/schema/auth-session/valid/combining-mark-limit.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/group-revalidation-required.json",
+    "path": "fixtures/schema/auth-session/valid/group-revalidation-required.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/valid/unicode-limit.json",
+    "path": "fixtures/schema/auth-session/valid/unicode-limit.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/invalid/__unexpected.json",
+    "path": "fixtures/schema/auth-session/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/invalid/combining-mark-overflow.json",
+    "path": "fixtures/schema/auth-session/invalid/combining-mark-overflow.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/invalid/missing-csrf.json",
+    "path": "fixtures/schema/auth-session/invalid/missing-csrf.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/auth-session/invalid/unknown-field.json",
+    "path": "fixtures/schema/auth-session/invalid/unknown-field.json",
+    "kind": "schema",
+    "schema": "auth-session",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/bind-worktree-receipt/valid/generated.json",
+    "path": "fixtures/schema/bind-worktree-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "bind-worktree-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/bind-worktree-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/bind-worktree-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "bind-worktree-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/bind-worktree-request/valid/generated.json",
+    "path": "fixtures/schema/bind-worktree-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "bind-worktree-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/bind-worktree-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/bind-worktree-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "bind-worktree-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/create-task-request/valid/generated.json",
+    "path": "fixtures/schema/create-task-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "create-task-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/create-task-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/create-task-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "create-task-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/diff-projection-request/valid/generated.json",
+    "path": "fixtures/schema/diff-projection-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "diff-projection-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/diff-projection-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/diff-projection-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "diff-projection-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/diff-projection-request/invalid/retired-incarnation-fields.json",
+    "path": "fixtures/schema/diff-projection-request/invalid/retired-incarnation-fields.json",
+    "kind": "schema",
+    "schema": "diff-projection-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/driver-command/valid/generated.json",
+    "path": "fixtures/schema/driver-command/valid/generated.json",
+    "kind": "schema",
+    "schema": "driver-command",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/driver-command/invalid/__unexpected.json",
+    "path": "fixtures/schema/driver-command/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "driver-command",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-request/valid/basic.json",
+    "path": "fixtures/schema/enroll-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "enroll-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/enroll-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "enroll-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-request/invalid/bad-instance-kind.json",
+    "path": "fixtures/schema/enroll-request/invalid/bad-instance-kind.json",
+    "kind": "schema",
+    "schema": "enroll-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-response/valid/basic.json",
+    "path": "fixtures/schema/enroll-response/valid/basic.json",
+    "kind": "schema",
+    "schema": "enroll-response",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-response/invalid/__unexpected.json",
+    "path": "fixtures/schema/enroll-response/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "enroll-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/enroll-response/invalid/bad-token-prefix.json",
+    "path": "fixtures/schema/enroll-response/invalid/bad-token-prefix.json",
+    "kind": "schema",
+    "schema": "enroll-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/error-code/valid/generated.json",
+    "path": "fixtures/schema/error-code/valid/generated.json",
+    "kind": "schema",
+    "schema": "error-code",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/error-code/invalid/__unexpected.json",
+    "path": "fixtures/schema/error-code/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "error-code",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/execution-mode/valid/generated.json",
+    "path": "fixtures/schema/execution-mode/valid/generated.json",
+    "kind": "schema",
+    "schema": "execution-mode",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/execution-mode/invalid/__unexpected.json",
+    "path": "fixtures/schema/execution-mode/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "execution-mode",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-join-reply/valid/generated.json",
+    "path": "fixtures/schema/fleet-join-reply/valid/generated.json",
+    "kind": "schema",
+    "schema": "fleet-join-reply",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-join-reply/invalid/__unexpected.json",
+    "path": "fixtures/schema/fleet-join-reply/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "fleet-join-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-diff/valid/generated.json",
+    "path": "fixtures/schema/fleet-presence-diff/valid/generated.json",
+    "kind": "schema",
+    "schema": "fleet-presence-diff",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-diff/invalid/__unexpected.json",
+    "path": "fixtures/schema/fleet-presence-diff/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "fleet-presence-diff",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-meta/valid/generated.json",
+    "path": "fixtures/schema/fleet-presence-meta/valid/generated.json",
+    "kind": "schema",
+    "schema": "fleet-presence-meta",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-meta/invalid/__unexpected.json",
+    "path": "fixtures/schema/fleet-presence-meta/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "fleet-presence-meta",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-state/valid/generated.json",
+    "path": "fixtures/schema/fleet-presence-state/valid/generated.json",
+    "kind": "schema",
+    "schema": "fleet-presence-state",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/fleet-presence-state/invalid/__unexpected.json",
+    "path": "fixtures/schema/fleet-presence-state/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "fleet-presence-state",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-admitted-intent-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-admitted-intent-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-admitted-intent-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-admitted-intent-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-admitted-intent-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-admitted-intent-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-control-action/valid/resume-gdd.json",
+    "path": "fixtures/schema/gdd-control-action/valid/resume-gdd.json",
+    "kind": "schema",
+    "schema": "gdd-control-action",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-control-action/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-control-action/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-control-action",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-control-action/invalid/unknown-action.json",
+    "path": "fixtures/schema/gdd-control-action/invalid/unknown-action.json",
+    "kind": "schema",
+    "schema": "gdd-control-action",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-created-intent-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-created-intent-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-created-intent-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-created-intent-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-created-intent-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-created-intent-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-effect-receipt/valid/github-created.json",
+    "path": "fixtures/schema/gdd-effect-receipt/valid/github-created.json",
+    "kind": "schema",
+    "schema": "gdd-effect-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-effect-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-effect-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-effect-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-effect-receipt/invalid/missing-provider.json",
+    "path": "fixtures/schema/gdd-effect-receipt/invalid/missing-provider.json",
+    "kind": "schema",
+    "schema": "gdd-effect-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-freeze-subject-request/valid/generated.json",
+    "path": "fixtures/schema/gdd-freeze-subject-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-freeze-subject-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-freeze-subject-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-freeze-subject-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-freeze-subject-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-freeze-subject-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-freeze-subject-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-freeze-subject-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-freeze-subject-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-freeze-subject-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-freeze-subject-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-human-grant-request/valid/generated.json",
+    "path": "fixtures/schema/gdd-human-grant-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-human-grant-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-human-grant-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-human-grant-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-human-grant-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-human-grant-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-human-grant-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-human-grant-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-human-grant-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-human-grant-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-human-grant-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-intent-admit/valid/generated.json",
+    "path": "fixtures/schema/gdd-intent-admit/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-intent-admit",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-intent-admit/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-intent-admit/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-intent-admit",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-intent-create/valid/generated.json",
+    "path": "fixtures/schema/gdd-intent-create/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-intent-create",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-intent-create/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-intent-create/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-intent-create",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-pending-intents-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-pending-intents-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-pending-intents-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-pending-intents-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-pending-intents-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-pending-intents-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-pending-stage-requests-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-pending-stage-requests-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-pending-stage-requests-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-pending-stage-requests-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-pending-stage-requests-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-pending-stage-requests-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-publication-destination/valid/generated.json",
+    "path": "fixtures/schema/gdd-publication-destination/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-publication-destination",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-publication-destination/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-publication-destination/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-publication-destination",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-publication-result/valid/github-created.json",
+    "path": "fixtures/schema/gdd-publication-result/valid/github-created.json",
+    "kind": "schema",
+    "schema": "gdd-publication-result",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-publication-result/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-publication-result/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-publication-result",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-publication-result/invalid/missing-provider.json",
+    "path": "fixtures/schema/gdd-publication-result/invalid/missing-provider.json",
+    "kind": "schema",
+    "schema": "gdd-publication-result",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-reconciled-intent-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-reconciled-intent-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-reconciled-intent-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-reconciled-intent-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-reconciled-intent-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-reconciled-intent-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent/valid/review-pending.json",
+    "path": "fixtures/schema/gdd-stage-intent/valid/review-pending.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-stage-intent/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent/invalid/non-hex-custody-fingerprint.json",
+    "path": "fixtures/schema/gdd-stage-intent/invalid/non-hex-custody-fingerprint.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent/invalid/superseded-unknown-state.json",
+    "path": "fixtures/schema/gdd-stage-intent/invalid/superseded-unknown-state.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-stage-intent-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-intent-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-stage-intent-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-request-view/valid/bound-writer.json",
+    "path": "fixtures/schema/gdd-stage-request-view/valid/bound-writer.json",
+    "kind": "schema",
+    "schema": "gdd-stage-request-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-request-view/valid/generated.json",
+    "path": "fixtures/schema/gdd-stage-request-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "gdd-stage-request-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/gdd-stage-request-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/gdd-stage-request-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "gdd-stage-request-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/git-oid/valid/generated.json",
+    "path": "fixtures/schema/git-oid/valid/generated.json",
+    "kind": "schema",
+    "schema": "git-oid",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/git-oid/invalid/__unexpected.json",
+    "path": "fixtures/schema/git-oid/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "git-oid",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approval/valid/basic.json",
+    "path": "fixtures/schema/harness-approval/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-approval",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approval/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-approval/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-approval",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approval/invalid/truncated-digest.json",
+    "path": "fixtures/schema/harness-approval/invalid/truncated-digest.json",
+    "kind": "schema",
+    "schema": "harness-approval",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approvals/valid/basic.json",
+    "path": "fixtures/schema/harness-approvals/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-approvals",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approvals/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-approvals/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-approvals",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-approvals/invalid/raw-secret.json",
+    "path": "fixtures/schema/harness-approvals/invalid/raw-secret.json",
+    "kind": "schema",
+    "schema": "harness-approvals",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle/valid/basic.json",
+    "path": "fixtures/schema/harness-bundle/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-bundle",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-bundle/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-bundle",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle/invalid/unknown-artifact-kind.json",
+    "path": "fixtures/schema/harness-bundle/invalid/unknown-artifact-kind.json",
+    "kind": "schema",
+    "schema": "harness-bundle",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle-publish/valid/executable-skill.json",
+    "path": "fixtures/schema/harness-bundle-publish/valid/executable-skill.json",
+    "kind": "schema",
+    "schema": "harness-bundle-publish",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle-publish/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-bundle-publish/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-bundle-publish",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-bundle-publish/invalid/self-approved.json",
+    "path": "fixtures/schema/harness-bundle-publish/invalid/self-approved.json",
+    "kind": "schema",
+    "schema": "harness-bundle-publish",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-drift/valid/basic.json",
+    "path": "fixtures/schema/harness-drift/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-drift",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-drift/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-drift/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-drift",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-drift/invalid/missing-drift.json",
+    "path": "fixtures/schema/harness-drift/invalid/missing-drift.json",
+    "kind": "schema",
+    "schema": "harness-drift",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-kind/valid/generated.json",
+    "path": "fixtures/schema/harness-kind/valid/generated.json",
+    "kind": "schema",
+    "schema": "harness-kind",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-kind/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-kind/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-kind",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal/valid/basic.json",
+    "path": "fixtures/schema/harness-merge-proposal/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-merge-proposal/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal/invalid/empty-diff.json",
+    "path": "fixtures/schema/harness-merge-proposal/invalid/empty-diff.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal-ack/valid/basic.json",
+    "path": "fixtures/schema/harness-merge-proposal-ack/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-merge-proposal-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-merge-proposal-ack/invalid/auto-applied.json",
+    "path": "fixtures/schema/harness-merge-proposal-ack/invalid/auto-applied.json",
+    "kind": "schema",
+    "schema": "harness-merge-proposal-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-proposal-consent/valid/basic.json",
+    "path": "fixtures/schema/harness-proposal-consent/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-proposal-consent",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-proposal-consent/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-proposal-consent/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-proposal-consent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-proposal-consent/invalid/declined.json",
+    "path": "fixtures/schema/harness-proposal-consent/invalid/declined.json",
+    "kind": "schema",
+    "schema": "harness-proposal-consent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-team-credential/valid/basic.json",
+    "path": "fixtures/schema/harness-team-credential/valid/basic.json",
+    "kind": "schema",
+    "schema": "harness-team-credential",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/harness-team-credential/invalid/__unexpected.json",
+    "path": "fixtures/schema/harness-team-credential/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "harness-team-credential",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/harness-team-credential/invalid/lowercase-provider-key.json",
+    "path": "fixtures/schema/harness-team-credential/invalid/lowercase-provider-key.json",
+    "kind": "schema",
+    "schema": "harness-team-credential",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/health-status/valid/generated.json",
+    "path": "fixtures/schema/health-status/valid/generated.json",
+    "kind": "schema",
+    "schema": "health-status",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/health-status/invalid/__unexpected.json",
+    "path": "fixtures/schema/health-status/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "health-status",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/instance-poster-authorization-view/valid/generated.json",
+    "path": "fixtures/schema/instance-poster-authorization-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "instance-poster-authorization-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/instance-poster-authorization-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/instance-poster-authorization-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "instance-poster-authorization-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/instance-revoke-request/valid/generated.json",
+    "path": "fixtures/schema/instance-revoke-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "instance-revoke-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/instance-revoke-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/instance-revoke-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "instance-revoke-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/instance-vcs-custody-view/valid/generated.json",
+    "path": "fixtures/schema/instance-vcs-custody-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "instance-vcs-custody-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/instance-vcs-custody-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/instance-vcs-custody-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "instance-vcs-custody-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-session-request/valid/basic.json",
+    "path": "fixtures/schema/login-session-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "login-session-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/login-session-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/login-session-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "login-session-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-session-request/invalid/bad-token-shape.json",
+    "path": "fixtures/schema/login-session-request/invalid/bad-token-shape.json",
+    "kind": "schema",
+    "schema": "login-session-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-request/valid/basic.json",
+    "path": "fixtures/schema/login-start-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "login-start-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/login-start-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "login-start-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-request/invalid/bad-challenge.json",
+    "path": "fixtures/schema/login-start-request/invalid/bad-challenge.json",
+    "kind": "schema",
+    "schema": "login-start-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-request/invalid/external-return-to.json",
+    "path": "fixtures/schema/login-start-request/invalid/external-return-to.json",
+    "kind": "schema",
+    "schema": "login-start-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-response/valid/basic.json",
+    "path": "fixtures/schema/login-start-response/valid/basic.json",
+    "kind": "schema",
+    "schema": "login-start-response",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-response/invalid/__unexpected.json",
+    "path": "fixtures/schema/login-start-response/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "login-start-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/login-start-response/invalid/insecure-authorize-url.json",
+    "path": "fixtures/schema/login-start-response/invalid/insecure-authorize-url.json",
+    "kind": "schema",
+    "schema": "login-start-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/loose-git-oid/valid/generated.json",
+    "path": "fixtures/schema/loose-git-oid/valid/generated.json",
+    "kind": "schema",
+    "schema": "loose-git-oid",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/loose-git-oid/invalid/__unexpected.json",
+    "path": "fixtures/schema/loose-git-oid/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "loose-git-oid",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/mcp-request/valid/generated.json",
+    "path": "fixtures/schema/mcp-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "mcp-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/mcp-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/mcp-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "mcp-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/mcp-response/valid/generated.json",
+    "path": "fixtures/schema/mcp-response/valid/generated.json",
+    "kind": "schema",
+    "schema": "mcp-response",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/mcp-response/invalid/__unexpected.json",
+    "path": "fixtures/schema/mcp-response/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "mcp-response",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/no-launch-stop/valid/basic.json",
+    "path": "fixtures/schema/no-launch-stop/valid/basic.json",
+    "kind": "schema",
+    "schema": "no-launch-stop",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/no-launch-stop/invalid/__unexpected.json",
+    "path": "fixtures/schema/no-launch-stop/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "no-launch-stop",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/no-launch-stop/invalid/missing-claim-id.json",
+    "path": "fixtures/schema/no-launch-stop/invalid/missing-claim-id.json",
+    "kind": "schema",
+    "schema": "no-launch-stop",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/no-launch-stop/invalid/retired-proof-carrier.json",
+    "path": "fixtures/schema/no-launch-stop/invalid/retired-proof-carrier.json",
+    "kind": "schema",
+    "schema": "no-launch-stop",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/operation-ack/valid/generated.json",
+    "path": "fixtures/schema/operation-ack/valid/generated.json",
+    "kind": "schema",
+    "schema": "operation-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/operation-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/operation-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "operation-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pause-takeover-request/valid/generated.json",
+    "path": "fixtures/schema/pause-takeover-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "pause-takeover-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pause-takeover-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/pause-takeover-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pause-takeover-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/phoenix-frame-tuple/valid/generated.json",
+    "path": "fixtures/schema/phoenix-frame-tuple/valid/generated.json",
+    "kind": "schema",
+    "schema": "phoenix-frame-tuple",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/phoenix-frame-tuple/invalid/__unexpected.json",
+    "path": "fixtures/schema/phoenix-frame-tuple/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "phoenix-frame-tuple",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pin-memory-note-request/valid/generated.json",
+    "path": "fixtures/schema/pin-memory-note-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "pin-memory-note-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pin-memory-note-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/pin-memory-note-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pin-memory-note-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-allowed-actions/valid/generated.json",
+    "path": "fixtures/schema/portal-allowed-actions/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-allowed-actions",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-allowed-actions/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-allowed-actions/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-allowed-actions",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/valid/generated.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/valid/populated.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/invalid/three-element-match-span.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/invalid/three-element-match-span.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/invalid/unknown-match-field.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/invalid/unknown-match-field.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-board-view/valid/generated.json",
+    "path": "fixtures/schema/portal-board-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-board-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-board-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-board-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-board-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-created-task-view/valid/generated.json",
+    "path": "fixtures/schema/portal-created-task-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-created-task-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-created-task-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-created-task-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-created-task-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-fleet-view/valid/generated.json",
+    "path": "fixtures/schema/portal-fleet-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-fleet-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-fleet-view/valid/populated.json",
+    "path": "fixtures/schema/portal-fleet-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-fleet-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-fleet-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-fleet-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-fleet-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-inbox-counts/valid/generated.json",
+    "path": "fixtures/schema/portal-inbox-counts/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-inbox-counts",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-inbox-counts/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-inbox-counts/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-inbox-counts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-inbox-view/valid/generated.json",
+    "path": "fixtures/schema/portal-inbox-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-inbox-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-inbox-view/valid/populated.json",
+    "path": "fixtures/schema/portal-inbox-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-inbox-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-inbox-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-inbox-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-inbox-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-note-revisions-view/valid/generated.json",
+    "path": "fixtures/schema/portal-memory-note-revisions-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-memory-note-revisions-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-note-revisions-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-memory-note-revisions-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-memory-note-revisions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-notes-view/valid/generated.json",
+    "path": "fixtures/schema/portal-memory-notes-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-memory-notes-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-notes-view/valid/populated.json",
+    "path": "fixtures/schema/portal-memory-notes-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-memory-notes-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-notes-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-memory-notes-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-memory-notes-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-pin-view/valid/generated.json",
+    "path": "fixtures/schema/portal-memory-pin-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-memory-pin-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-pin-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-memory-pin-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-memory-pin-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-owned-instance/valid/generated.json",
+    "path": "fixtures/schema/portal-owned-instance/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-owned-instance",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-owned-instance/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-owned-instance/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-owned-instance",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-project-ref/valid/generated.json",
+    "path": "fixtures/schema/portal-project-ref/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-project-ref",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-project-ref/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-project-ref/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-project-ref",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-registered-worktree/valid/generated.json",
+    "path": "fixtures/schema/portal-registered-worktree/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-registered-worktree",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-registered-worktree/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-registered-worktree/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-registered-worktree",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-relay-invite-receipt/valid/generated.json",
+    "path": "fixtures/schema/portal-relay-invite-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-relay-invite-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-relay-invite-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-relay-invite-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-relay-invite-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-relay-transfer-summary/valid/generated.json",
+    "path": "fixtures/schema/portal-relay-transfer-summary/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-relay-transfer-summary",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-relay-transfer-summary/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-relay-transfer-summary/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-relay-transfer-summary",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-session-turns-view/valid/generated.json",
+    "path": "fixtures/schema/portal-session-turns-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-session-turns-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-session-turns-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-session-turns-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-session-turns-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-task-state-view/valid/generated.json",
+    "path": "fixtures/schema/portal-task-state-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-task-state-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-task-state-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-task-state-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-task-state-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-task-view/valid/generated.json",
+    "path": "fixtures/schema/portal-task-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-task-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-task-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-task-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-task-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-teammate/valid/generated.json",
+    "path": "fixtures/schema/portal-teammate/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-teammate",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-teammate/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-teammate/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-teammate",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-workroom-overview-view/valid/generated.json",
+    "path": "fixtures/schema/portal-workroom-overview-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-workroom-overview-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-workroom-overview-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-workroom-overview-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-workroom-overview-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-workroom-summary/valid/generated.json",
+    "path": "fixtures/schema/portal-workroom-summary/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-workroom-summary",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-workroom-summary/invalid/__unexpected.json",
+    "path": "fixtures/schema/portal-workroom-summary/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-workroom-summary",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/post-message-request/valid/generated.json",
+    "path": "fixtures/schema/post-message-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "post-message-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/post-message-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/post-message-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "post-message-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/poster-authorization-request/valid/generated.json",
+    "path": "fixtures/schema/poster-authorization-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "poster-authorization-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/poster-authorization-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/poster-authorization-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "poster-authorization-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/poster-authorization-request/invalid/actor-too-long.json",
+    "path": "fixtures/schema/poster-authorization-request/invalid/actor-too-long.json",
+    "kind": "schema",
+    "schema": "poster-authorization-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-admit-receipt/valid/generated.json",
+    "path": "fixtures/schema/pr-review-admit-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "pr-review-admit-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-admit-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-admit-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-admit-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-admit-request/valid/generated.json",
+    "path": "fixtures/schema/pr-review-admit-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "pr-review-admit-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-admit-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-admit-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-admit-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-packet/valid/basic.json",
+    "path": "fixtures/schema/pr-review-packet/valid/basic.json",
+    "kind": "schema",
+    "schema": "pr-review-packet",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-packet/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-packet/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-packet",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-packet/invalid/file-missing-blob.json",
+    "path": "fixtures/schema/pr-review-packet/invalid/file-missing-blob.json",
+    "kind": "schema",
+    "schema": "pr-review-packet",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-pending-request/valid/generated.json",
+    "path": "fixtures/schema/pr-review-pending-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "pr-review-pending-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-pending-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-pending-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-pending-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-pending-view/valid/generated.json",
+    "path": "fixtures/schema/pr-review-pending-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "pr-review-pending-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-pending-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-pending-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-pending-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-receipt-ack/valid/generated.json",
+    "path": "fixtures/schema/pr-review-receipt-ack/valid/generated.json",
+    "kind": "schema",
+    "schema": "pr-review-receipt-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-receipt-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-receipt-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-receipt-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-result/valid/basic.json",
+    "path": "fixtures/schema/pr-review-result/valid/basic.json",
+    "kind": "schema",
+    "schema": "pr-review-result",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-result/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-result/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-result",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-result/invalid/unknown-severity.json",
+    "path": "fixtures/schema/pr-review-result/invalid/unknown-severity.json",
+    "kind": "schema",
+    "schema": "pr-review-result",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-submission/valid/azure-comment.json",
+    "path": "fixtures/schema/pr-review-submission/valid/azure-comment.json",
+    "kind": "schema",
+    "schema": "pr-review-submission",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-submission/valid/github-comment.json",
+    "path": "fixtures/schema/pr-review-submission/valid/github-comment.json",
+    "kind": "schema",
+    "schema": "pr-review-submission",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-submission/invalid/__unexpected.json",
+    "path": "fixtures/schema/pr-review-submission/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "pr-review-submission",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-submission/invalid/approve-event.json",
+    "path": "fixtures/schema/pr-review-submission/invalid/approve-event.json",
+    "kind": "schema",
+    "schema": "pr-review-submission",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/pr-review-submission/invalid/azure-missing-iteration.json",
+    "path": "fixtures/schema/pr-review-submission/invalid/azure-missing-iteration.json",
+    "kind": "schema",
+    "schema": "pr-review-submission",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/protocol-version/valid/generated.json",
+    "path": "fixtures/schema/protocol-version/valid/generated.json",
+    "kind": "schema",
+    "schema": "protocol-version",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/protocol-version/invalid/__unexpected.json",
+    "path": "fixtures/schema/protocol-version/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "protocol-version",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/recall-token-request/valid/basic.json",
+    "path": "fixtures/schema/recall-token-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "recall-token-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/recall-token-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/recall-token-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "recall-token-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/recall-token-request/invalid/too-long.json",
+    "path": "fixtures/schema/recall-token-request/invalid/too-long.json",
+    "kind": "schema",
+    "schema": "recall-token-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipt-ack/valid/basic.json",
+    "path": "fixtures/schema/receipt-ack/valid/basic.json",
+    "kind": "schema",
+    "schema": "receipt-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/receipt-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/receipt-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "receipt-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipt-ack/invalid/missing-replayed.json",
+    "path": "fixtures/schema/receipt-ack/invalid/missing-replayed.json",
+    "kind": "schema",
+    "schema": "receipt-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/valid/basic.json",
+    "path": "fixtures/schema/receipts/valid/basic.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/valid/loss-combining-limit.json",
+    "path": "fixtures/schema/receipts/valid/loss-combining-limit.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/valid/switch-fenced-proof.json",
+    "path": "fixtures/schema/receipts/valid/switch-fenced-proof.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/__unexpected.json",
+    "path": "fixtures/schema/receipts/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/loss-combining-overflow.json",
+    "path": "fixtures/schema/receipts/invalid/loss-combining-overflow.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/loss-overlong-ascii.json",
+    "path": "fixtures/schema/receipts/invalid/loss-overlong-ascii.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/missing-proof-claim.json",
+    "path": "fixtures/schema/receipts/invalid/missing-proof-claim.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/retired-proof-field.json",
+    "path": "fixtures/schema/receipts/invalid/retired-proof-field.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/receipts/invalid/unproven-stop.json",
+    "path": "fixtures/schema/receipts/invalid/unproven-stop.json",
+    "kind": "schema",
+    "schema": "receipts",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/redact-event-request/valid/generated.json",
+    "path": "fixtures/schema/redact-event-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "redact-event-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/redact-event-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/redact-event-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "redact-event-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-complete-request/valid/generated.json",
+    "path": "fixtures/schema/relay-complete-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-complete-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-complete-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-complete-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-complete-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-consent-request/valid/generated.json",
+    "path": "fixtures/schema/relay-consent-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-consent-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-consent-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-consent-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-consent-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-invite-request/valid/generated.json",
+    "path": "fixtures/schema/relay-invite-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-invite-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-invite-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-invite-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-invite-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-reconcile-request/valid/generated.json",
+    "path": "fixtures/schema/relay-reconcile-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-reconcile-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-reconcile-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-reconcile-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-reconcile-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-reserve-request/valid/generated.json",
+    "path": "fixtures/schema/relay-reserve-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-reserve-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-reserve-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-reserve-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-reserve-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/relay-stage-request/valid/generated.json",
+    "path": "fixtures/schema/relay-stage-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "relay-stage-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/relay-stage-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/relay-stage-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "relay-stage-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/retry-disposition/valid/generated.json",
+    "path": "fixtures/schema/retry-disposition/valid/generated.json",
+    "kind": "schema",
+    "schema": "retry-disposition",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/retry-disposition/invalid/__unexpected.json",
+    "path": "fixtures/schema/retry-disposition/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "retry-disposition",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/basic.json",
+    "path": "fixtures/schema/room-event/valid/basic.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-approval_state.json",
+    "path": "fixtures/schema/room-event/valid/kind-approval_state.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-contract_updated.json",
+    "path": "fixtures/schema/room-event/valid/kind-contract_updated.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-driver_changed.json",
+    "path": "fixtures/schema/room-event/valid/kind-driver_changed.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-held_draft.json",
+    "path": "fixtures/schema/room-event/valid/kind-held_draft.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-message.json",
+    "path": "fixtures/schema/room-event/valid/kind-message.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-plan_updated.json",
+    "path": "fixtures/schema/room-event/valid/kind-plan_updated.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-redaction_applied.json",
+    "path": "fixtures/schema/room-event/valid/kind-redaction_applied.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-relay_state.json",
+    "path": "fixtures/schema/room-event/valid/kind-relay_state.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-switch_receipt.json",
+    "path": "fixtures/schema/room-event/valid/kind-switch_receipt.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-system_notice.json",
+    "path": "fixtures/schema/room-event/valid/kind-system_notice.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/valid/kind-thread_summary.json",
+    "path": "fixtures/schema/room-event/valid/kind-thread_summary.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/__unexpected.json",
+    "path": "fixtures/schema/room-event/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/archive-seq-overflow.json",
+    "path": "fixtures/schema/room-event/invalid/archive-seq-overflow.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-approval_state-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-approval_state-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-contract_updated-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-contract_updated-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-driver_changed-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-driver_changed-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-held_draft-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-held_draft-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-message-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-message-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-plan_updated-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-plan_updated-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-redaction_applied-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-redaction_applied-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-relay_state-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-relay_state-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-switch_receipt-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-switch_receipt-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-system_notice-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-system_notice-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/kind-thread_summary-unexpected-payload-key.json",
+    "path": "fixtures/schema/room-event/invalid/kind-thread_summary-unexpected-payload-key.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/partial-archive-coordinates.json",
+    "path": "fixtures/schema/room-event/invalid/partial-archive-coordinates.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/seq-zero.json",
+    "path": "fixtures/schema/room-event/invalid/seq-zero.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/too-many-payload-members.json",
+    "path": "fixtures/schema/room-event/invalid/too-many-payload-members.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/unknown-field.json",
+    "path": "fixtures/schema/room-event/invalid/unknown-field.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event/invalid/version-mismatch.json",
+    "path": "fixtures/schema/room-event/invalid/version-mismatch.json",
+    "kind": "schema",
+    "schema": "room-event",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event-frame-payload/valid/room-event.json",
+    "path": "fixtures/schema/room-event-frame-payload/valid/room-event.json",
+    "kind": "schema",
+    "schema": "room-event-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event-frame-payload/valid/tombstone.json",
+    "path": "fixtures/schema/room-event-frame-payload/valid/tombstone.json",
+    "kind": "schema",
+    "schema": "room-event-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-event-frame-payload/invalid/__unexpected.json",
+    "path": "fixtures/schema/room-event-frame-payload/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "room-event-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-event-frame-payload/invalid/extra-event-field.json",
+    "path": "fixtures/schema/room-event-frame-payload/invalid/extra-event-field.json",
+    "kind": "schema",
+    "schema": "room-event-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-held-draft-request/valid/generated.json",
+    "path": "fixtures/schema/room-held-draft-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "room-held-draft-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-held-draft-request/valid/observed-room-seq.json",
+    "path": "fixtures/schema/room-held-draft-request/valid/observed-room-seq.json",
+    "kind": "schema",
+    "schema": "room-held-draft-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-held-draft-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/room-held-draft-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "room-held-draft-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-held-draft-request/invalid/retired-fence-fields.json",
+    "path": "fixtures/schema/room-held-draft-request/invalid/retired-fence-fields.json",
+    "kind": "schema",
+    "schema": "room-held-draft-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-message-request/valid/generated.json",
+    "path": "fixtures/schema/room-message-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "room-message-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-message-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/room-message-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "room-message-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-message-request/invalid/retired-fence-fields.json",
+    "path": "fixtures/schema/room-message-request/invalid/retired-fence-fields.json",
+    "kind": "schema",
+    "schema": "room-message-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-state-updated/valid/driverless.json",
+    "path": "fixtures/schema/room-state-updated/valid/driverless.json",
+    "kind": "schema",
+    "schema": "room-state-updated",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-state-updated/valid/generated.json",
+    "path": "fixtures/schema/room-state-updated/valid/generated.json",
+    "kind": "schema",
+    "schema": "room-state-updated",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/room-state-updated/invalid/__unexpected.json",
+    "path": "fixtures/schema/room-state-updated/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "room-state-updated",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/room-state-updated/invalid/missing-watermark.json",
+    "path": "fixtures/schema/room-state-updated/invalid/missing-watermark.json",
+    "kind": "schema",
+    "schema": "room-state-updated",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-approval-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-approval-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-approval-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-approval-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-approval-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-approval-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-chunk/valid/generated.json",
+    "path": "fixtures/schema/run-chunk/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-chunk",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-chunk/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-chunk/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-chunk",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-ack/valid/generated.json",
+    "path": "fixtures/schema/run-command-ack/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-command-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-command-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-command-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/valid/generated.json",
+    "path": "fixtures/schema/run-command-frame-payload/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/valid/kind-abort.json",
+    "path": "fixtures/schema/run-command-frame-payload/valid/kind-abort.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/valid/kind-approve_tool.json",
+    "path": "fixtures/schema/run-command-frame-payload/valid/kind-approve_tool.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/valid/kind-steer.json",
+    "path": "fixtures/schema/run-command-frame-payload/valid/kind-steer.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-command-frame-payload/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/invalid/kind-abort-extra-payload.json",
+    "path": "fixtures/schema/run-command-frame-payload/invalid/kind-abort-extra-payload.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/invalid/kind-approve_tool-extra-payload.json",
+    "path": "fixtures/schema/run-command-frame-payload/invalid/kind-approve_tool-extra-payload.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-command-frame-payload/invalid/kind-steer-extra-payload.json",
+    "path": "fixtures/schema/run-command-frame-payload/invalid/kind-steer-extra-payload.json",
+    "kind": "schema",
+    "schema": "run-command-frame-payload",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-driver-receipt/valid/empty-room.json",
+    "path": "fixtures/schema/run-driver-receipt/valid/empty-room.json",
+    "kind": "schema",
+    "schema": "run-driver-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-driver-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-driver-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-driver-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-driver-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-driver-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-driver-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-gdd-control-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-gdd-control-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-gdd-control-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-gdd-control-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-gdd-control-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-gdd-control-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-held-draft-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-held-draft-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-held-draft-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-held-draft-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-held-draft-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-held-draft-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-receipt/valid/basic.json",
+    "path": "fixtures/schema/run-progress-receipt/valid/basic.json",
+    "kind": "schema",
+    "schema": "run-progress-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-progress-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-progress-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-receipt/invalid/missing-lease-expires.json",
+    "path": "fixtures/schema/run-progress-receipt/invalid/missing-lease-expires.json",
+    "kind": "schema",
+    "schema": "run-progress-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-request/valid/basic.json",
+    "path": "fixtures/schema/run-progress-request/valid/basic.json",
+    "kind": "schema",
+    "schema": "run-progress-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-progress-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-progress-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-progress-request/invalid/retired-fence-fields.json",
+    "path": "fixtures/schema/run-progress-request/invalid/retired-fence-fields.json",
+    "kind": "schema",
+    "schema": "run-progress-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-room-message-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-room-message-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-room-message-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-room-message-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-room-message-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-room-message-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-start-turn-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-start-turn-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-start-turn-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-start-turn-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-start-turn-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-start-turn-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-steer-applied-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-steer-applied-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-steer-applied-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-steer-applied-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-steer-applied-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-steer-applied-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-steer-unapplied-receipt/valid/generated.json",
+    "path": "fixtures/schema/run-steer-unapplied-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-steer-unapplied-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-steer-unapplied-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-steer-unapplied-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-steer-unapplied-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-token-delta/valid/generated.json",
+    "path": "fixtures/schema/run-token-delta/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-token-delta",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-token-delta/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-token-delta/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-token-delta",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-turn-ended/valid/generated.json",
+    "path": "fixtures/schema/run-turn-ended/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-turn-ended",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-turn-ended/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-turn-ended/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-turn-ended",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-turn-started-broadcast/valid/generated.json",
+    "path": "fixtures/schema/run-turn-started-broadcast/valid/generated.json",
+    "kind": "schema",
+    "schema": "run-turn-started-broadcast",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/run-turn-started-broadcast/invalid/__unexpected.json",
+    "path": "fixtures/schema/run-turn-started-broadcast/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "run-turn-started-broadcast",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/session-checkin-request/valid/generated.json",
+    "path": "fixtures/schema/session-checkin-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "session-checkin-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/session-checkin-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/session-checkin-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "session-checkin-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/sha256-hex/valid/generated.json",
+    "path": "fixtures/schema/sha256-hex/valid/generated.json",
+    "kind": "schema",
+    "schema": "sha256-hex",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/sha256-hex/invalid/__unexpected.json",
+    "path": "fixtures/schema/sha256-hex/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "sha256-hex",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/start-turn-request/valid/generated.json",
+    "path": "fixtures/schema/start-turn-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "start-turn-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/start-turn-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/start-turn-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "start-turn-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/steer-applied-request/valid/generated.json",
+    "path": "fixtures/schema/steer-applied-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "steer-applied-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/steer-applied-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/steer-applied-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "steer-applied-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/steer-unapplied-request/valid/generated.json",
+    "path": "fixtures/schema/steer-unapplied-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "steer-unapplied-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/steer-unapplied-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/steer-unapplied-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "steer-unapplied-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/steer-unapplied-request/invalid/legacy-held-status.json",
+    "path": "fixtures/schema/steer-unapplied-request/invalid/legacy-held-status.json",
+    "kind": "schema",
+    "schema": "steer-unapplied-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/stop-proof/valid/basic.json",
+    "path": "fixtures/schema/stop-proof/valid/basic.json",
+    "kind": "schema",
+    "schema": "stop-proof",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/stop-proof/invalid/__unexpected.json",
+    "path": "fixtures/schema/stop-proof/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "stop-proof",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/stop-proof/invalid/missing-claim-id.json",
+    "path": "fixtures/schema/stop-proof/invalid/missing-claim-id.json",
+    "kind": "schema",
+    "schema": "stop-proof",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/stop-proof/invalid/retired-launch-id.json",
+    "path": "fixtures/schema/stop-proof/invalid/retired-launch-id.json",
+    "kind": "schema",
+    "schema": "stop-proof",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/stop-proof/invalid/wait-stopped-false.json",
+    "path": "fixtures/schema/stop-proof/invalid/wait-stopped-false.json",
+    "kind": "schema",
+    "schema": "stop-proof",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-agent-request/valid/generated.json",
+    "path": "fixtures/schema/switch-agent-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "switch-agent-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-agent-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/switch-agent-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "switch-agent-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/valid/aborted.json",
+    "path": "fixtures/schema/switch-completion/valid/aborted.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/valid/completed-fenced-proof.json",
+    "path": "fixtures/schema/switch-completion/valid/completed-fenced-proof.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/valid/completed.json",
+    "path": "fixtures/schema/switch-completion/valid/completed.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/valid/integral-float-losses.json",
+    "path": "fixtures/schema/switch-completion/valid/integral-float-losses.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/invalid/__unexpected.json",
+    "path": "fixtures/schema/switch-completion/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/invalid/missing-loaded.json",
+    "path": "fixtures/schema/switch-completion/invalid/missing-loaded.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/invalid/negative-loss.json",
+    "path": "fixtures/schema/switch-completion/invalid/negative-loss.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/invalid/retired-proof-field.json",
+    "path": "fixtures/schema/switch-completion/invalid/retired-proof-field.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-completion/invalid/unproven-stop.json",
+    "path": "fixtures/schema/switch-completion/invalid/unproven-stop.json",
+    "kind": "schema",
+    "schema": "switch-completion",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/switch-resumed-request/valid/generated.json",
+    "path": "fixtures/schema/switch-resumed-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "switch-resumed-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/switch-resumed-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/switch-resumed-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "switch-resumed-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/task-artifact-pin-receipt/valid/generated.json",
+    "path": "fixtures/schema/task-artifact-pin-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "task-artifact-pin-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/task-artifact-pin-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/task-artifact-pin-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "task-artifact-pin-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/task-relay-stage-receipt/valid/generated.json",
+    "path": "fixtures/schema/task-relay-stage-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "task-relay-stage-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/task-relay-stage-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/task-relay-stage-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "task-relay-stage-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/task-switch-receipt/valid/generated.json",
+    "path": "fixtures/schema/task-switch-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "task-switch-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/task-switch-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/task-switch-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "task-switch-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-receipt/valid/basic.json",
+    "path": "fixtures/schema/terminal-receipt/valid/basic.json",
+    "kind": "schema",
+    "schema": "terminal-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/terminal-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "terminal-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-receipt/invalid/missing-replayed.json",
+    "path": "fixtures/schema/terminal-receipt/invalid/missing-replayed.json",
+    "kind": "schema",
+    "schema": "terminal-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-receipt/invalid/unknown-field.json",
+    "path": "fixtures/schema/terminal-receipt/invalid/unknown-field.json",
+    "kind": "schema",
+    "schema": "terminal-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/valid/basic.json",
+    "path": "fixtures/schema/terminal-transition/valid/basic.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/valid/integral-float-exit.json",
+    "path": "fixtures/schema/terminal-transition/valid/integral-float-exit.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/invalid/__unexpected.json",
+    "path": "fixtures/schema/terminal-transition/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/invalid/missing-claim-id.json",
+    "path": "fixtures/schema/terminal-transition/invalid/missing-claim-id.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/invalid/missing-transition-id.json",
+    "path": "fixtures/schema/terminal-transition/invalid/missing-transition-id.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/terminal-transition/invalid/retired-fence-fields.json",
+    "path": "fixtures/schema/terminal-transition/invalid/retired-fence-fields.json",
+    "kind": "schema",
+    "schema": "terminal-transition",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/thread-summarize-request/valid/generated.json",
+    "path": "fixtures/schema/thread-summarize-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "thread-summarize-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/thread-summarize-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/thread-summarize-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "thread-summarize-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/timestamp/valid/generated.json",
+    "path": "fixtures/schema/timestamp/valid/generated.json",
+    "kind": "schema",
+    "schema": "timestamp",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/timestamp/invalid/__unexpected.json",
+    "path": "fixtures/schema/timestamp/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "timestamp",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/timestamp-nano/valid/generated.json",
+    "path": "fixtures/schema/timestamp-nano/valid/generated.json",
+    "kind": "schema",
+    "schema": "timestamp-nano",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/timestamp-nano/invalid/__unexpected.json",
+    "path": "fixtures/schema/timestamp-nano/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "timestamp-nano",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/token-grant/valid/generated.json",
+    "path": "fixtures/schema/token-grant/valid/generated.json",
+    "kind": "schema",
+    "schema": "token-grant",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/token-grant/invalid/__unexpected.json",
+    "path": "fixtures/schema/token-grant/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "token-grant",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/update-plan-item-request/valid/generated.json",
+    "path": "fixtures/schema/update-plan-item-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "update-plan-item-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/update-plan-item-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/update-plan-item-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "update-plan-item-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/update-task-state-request/valid/generated.json",
+    "path": "fixtures/schema/update-task-state-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "update-task-state-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/update-task-state-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/update-task-state-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "update-task-state-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/uuid/valid/generated.json",
+    "path": "fixtures/schema/uuid/valid/generated.json",
+    "kind": "schema",
+    "schema": "uuid",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/uuid/invalid/__unexpected.json",
+    "path": "fixtures/schema/uuid/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "uuid",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/vcs-custody-attestation-request/valid/generated.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/vcs-custody-attestation-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/vcs-custody-attestation-request/invalid/non-hex-fingerprint.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/invalid/non-hex-fingerprint.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/vcs-custody-attestation-request/invalid/principal-too-long.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/invalid/principal-too-long.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/webhook-ack/valid/generated.json",
+    "path": "fixtures/schema/webhook-ack/valid/generated.json",
+    "kind": "schema",
+    "schema": "webhook-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/webhook-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/webhook-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "webhook-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/webhook-envelope/valid/generated.json",
+    "path": "fixtures/schema/webhook-envelope/valid/generated.json",
+    "kind": "schema",
+    "schema": "webhook-envelope",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/webhook-envelope/invalid/__unexpected.json",
+    "path": "fixtures/schema/webhook-envelope/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "webhook-envelope",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/wire-error/valid/generated.json",
+    "path": "fixtures/schema/wire-error/valid/generated.json",
+    "kind": "schema",
+    "schema": "wire-error",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/wire-error/invalid/__unexpected.json",
+    "path": "fixtures/schema/wire-error/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "wire-error",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-admit-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-admit-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-admit-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-admit-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-receipt/invalid/retired-incarnation-fields.json",
+    "path": "fixtures/schema/workroom-admit-receipt/invalid/retired-incarnation-fields.json",
+    "kind": "schema",
+    "schema": "workroom-admit-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-request/valid/generated.json",
+    "path": "fixtures/schema/workroom-admit-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-admit-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-request/valid/writer-bound.json",
+    "path": "fixtures/schema/workroom-admit-request/valid/writer-bound.json",
+    "kind": "schema",
+    "schema": "workroom-admit-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-admit-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-admit-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-request/invalid/missing-claim-id.json",
+    "path": "fixtures/schema/workroom-admit-request/invalid/missing-claim-id.json",
+    "kind": "schema",
+    "schema": "workroom-admit-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-admit-request/invalid/retired-incarnation-fields.json",
+    "path": "fixtures/schema/workroom-admit-request/invalid/retired-incarnation-fields.json",
+    "kind": "schema",
+    "schema": "workroom-admit-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-approval-reply/valid/generated.json",
+    "path": "fixtures/schema/workroom-approval-reply/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-approval-reply",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-approval-reply/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-approval-reply/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-approval-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-approval-reply/invalid/bad-status.json",
+    "path": "fixtures/schema/workroom-approval-reply/invalid/bad-status.json",
+    "kind": "schema",
+    "schema": "workroom-approval-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-chunk-reply/valid/generated.json",
+    "path": "fixtures/schema/workroom-chunk-reply/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-chunk-reply",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-chunk-reply/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-chunk-reply/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-chunk-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-chunk-reply/invalid/missing-accepted.json",
+    "path": "fixtures/schema/workroom-chunk-reply/invalid/missing-accepted.json",
+    "kind": "schema",
+    "schema": "workroom-chunk-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-chunk-reply/invalid/missing-required.json",
+    "path": "fixtures/schema/workroom-chunk-reply/invalid/missing-required.json",
+    "kind": "schema",
+    "schema": "workroom-chunk-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-ack-reply/valid/generated.json",
+    "path": "fixtures/schema/workroom-command-ack-reply/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-command-ack-reply",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-ack-reply/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-command-ack-reply/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-command-ack-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-ack-reply/invalid/extra-field.json",
+    "path": "fixtures/schema/workroom-command-ack-reply/invalid/extra-field.json",
+    "kind": "schema",
+    "schema": "workroom-command-ack-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-ack-reply/invalid/missing-required.json",
+    "path": "fixtures/schema/workroom-command-ack-reply/invalid/missing-required.json",
+    "kind": "schema",
+    "schema": "workroom-command-ack-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-list/valid/generated.json",
+    "path": "fixtures/schema/workroom-command-list/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-command-list",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-list/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-command-list/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-command-list",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-command-list/invalid/unknown-command-payload.json",
+    "path": "fixtures/schema/workroom-command-list/invalid/unknown-command-payload.json",
+    "kind": "schema",
+    "schema": "workroom-command-list",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-diff-projection-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-diff-projection-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-diff-projection-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-diff-projection-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-diff-projection-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-diff-projection-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-events-page/valid/generated.json",
+    "path": "fixtures/schema/workroom-events-page/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-events-page",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-events-page/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-events-page/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-events-page",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-inbox-item/valid/generated.json",
+    "path": "fixtures/schema/workroom-inbox-item/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-inbox-item",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-inbox-item/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-inbox-item/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-inbox-item",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-inbox-items/valid/generated.json",
+    "path": "fixtures/schema/workroom-inbox-items/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-inbox-items",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-inbox-items/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-inbox-items/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-inbox-items",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/delta-empty-active-turns.json",
+    "path": "fixtures/schema/workroom-join/valid/delta-empty-active-turns.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/delta-with-archive-linkage.json",
+    "path": "fixtures/schema/workroom-join/valid/delta-with-archive-linkage.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/driverless.json",
+    "path": "fixtures/schema/workroom-join/valid/driverless.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/snapshot-empty.json",
+    "path": "fixtures/schema/workroom-join/valid/snapshot-empty.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/tombstone-delta.json",
+    "path": "fixtures/schema/workroom-join/valid/tombstone-delta.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-join/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/invalid/event-missing-schema-version.json",
+    "path": "fixtures/schema/workroom-join/invalid/event-missing-schema-version.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/invalid/missing-active-turns.json",
+    "path": "fixtures/schema/workroom-join/invalid/missing-active-turns.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/invalid/partial-archive-linkage.json",
+    "path": "fixtures/schema/workroom-join/invalid/partial-archive-linkage.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/invalid/wrong-mode.json",
+    "path": "fixtures/schema/workroom-join/invalid/wrong-mode.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join-request/valid/generated.json",
+    "path": "fixtures/schema/workroom-join-request/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-join-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-join-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-join-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/room-state-updated.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/room-state-updated.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/run-command.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/run-command.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/token-delta.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/token-delta.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/tombstone.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/tombstone.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/turn-ended.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/turn-ended.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/valid/turn-started.json",
+    "path": "fixtures/schema/workroom-live-frame/valid/turn-started.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-live-frame/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/invalid/chunk-bad-run-id.json",
+    "path": "fixtures/schema/workroom-live-frame/invalid/chunk-bad-run-id.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/invalid/command-extra-field.json",
+    "path": "fixtures/schema/workroom-live-frame/invalid/command-extra-field.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/invalid/tombstone-extra-payload.json",
+    "path": "fixtures/schema/workroom-live-frame/invalid/tombstone-extra-payload.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-live-frame/invalid/turn-ended-bad-outcome.json",
+    "path": "fixtures/schema/workroom-live-frame/invalid/turn-ended-bad-outcome.json",
+    "kind": "schema",
+    "schema": "workroom-live-frame",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-mutation-ack/valid/generated.json",
+    "path": "fixtures/schema/workroom-mutation-ack/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-mutation-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-mutation-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-mutation-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-mutation-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-mutation-ack/invalid/unknown-disposition.json",
+    "path": "fixtures/schema/workroom-mutation-ack/invalid/unknown-disposition.json",
+    "kind": "schema",
+    "schema": "workroom-mutation-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-plan-reply/valid/generated.json",
+    "path": "fixtures/schema/workroom-plan-reply/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-plan-reply",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-plan-reply/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-plan-reply/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-plan-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-plan-reply/invalid/missing-event-seq.json",
+    "path": "fixtures/schema/workroom-plan-reply/invalid/missing-event-seq.json",
+    "kind": "schema",
+    "schema": "workroom-plan-reply",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-commands-request/valid/empty.json",
+    "path": "fixtures/schema/workroom-pull-commands-request/valid/empty.json",
+    "kind": "schema",
+    "schema": "workroom-pull-commands-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-commands-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-pull-commands-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-pull-commands-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-commands-request/invalid/unknown-property.json",
+    "path": "fixtures/schema/workroom-pull-commands-request/invalid/unknown-property.json",
+    "kind": "schema",
+    "schema": "workroom-pull-commands-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-events-request/valid/cursor.json",
+    "path": "fixtures/schema/workroom-pull-events-request/valid/cursor.json",
+    "kind": "schema",
+    "schema": "workroom-pull-events-request",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-events-request/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-pull-events-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-pull-events-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-pull-events-request/invalid/negative-seq.json",
+    "path": "fixtures/schema/workroom-pull-events-request/invalid/negative-seq.json",
+    "kind": "schema",
+    "schema": "workroom-pull-events-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-redact-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-redact-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-redact-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-redact-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-redact-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-redact-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-complete-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-relay-complete-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-relay-complete-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-complete-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-relay-complete-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-relay-complete-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-consent-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-relay-consent-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-relay-consent-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-consent-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-relay-consent-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-relay-consent-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-reconcile-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-relay-reconcile-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-relay-reconcile-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-reconcile-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-relay-reconcile-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-relay-reconcile-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-reserve-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-relay-reserve-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-relay-reserve-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-reserve-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-relay-reserve-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-relay-reserve-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-transfer-view/valid/generated.json",
+    "path": "fixtures/schema/workroom-relay-transfer-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-relay-transfer-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-relay-transfer-view/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-relay-transfer-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-relay-transfer-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-completion-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-switch-completion-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-switch-completion-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-completion-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-switch-completion-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-switch-completion-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-handoff/valid/generated.json",
+    "path": "fixtures/schema/workroom-switch-handoff/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-switch-handoff",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-handoff/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-switch-handoff/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-switch-handoff",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-resumed-receipt/valid/generated.json",
+    "path": "fixtures/schema/workroom-switch-resumed-receipt/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-switch-resumed-receipt",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-switch-resumed-receipt/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-switch-resumed-receipt/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-switch-resumed-receipt",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-thread-subscription/valid/generated.json",
+    "path": "fixtures/schema/workroom-thread-subscription/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-thread-subscription",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-thread-subscription/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-thread-subscription/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-thread-subscription",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-thread-summary/valid/generated.json",
+    "path": "fixtures/schema/workroom-thread-summary/valid/generated.json",
+    "kind": "schema",
+    "schema": "workroom-thread-summary",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-thread-summary/invalid/__unexpected.json",
+    "path": "fixtures/schema/workroom-thread-summary/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "workroom-thread-summary",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-ack/valid/basic.json",
+    "path": "fixtures/schema/worktree-ack/valid/basic.json",
+    "kind": "schema",
+    "schema": "worktree-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/worktree-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "worktree-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-ack/invalid/unknown-outcome.json",
+    "path": "fixtures/schema/worktree-ack/invalid/unknown-outcome.json",
+    "kind": "schema",
+    "schema": "worktree-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat/valid/basic.json",
+    "path": "fixtures/schema/worktree-heartbeat/valid/basic.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat/valid/nanosecond-timestamp.json",
+    "path": "fixtures/schema/worktree-heartbeat/valid/nanosecond-timestamp.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat/invalid/__unexpected.json",
+    "path": "fixtures/schema/worktree-heartbeat/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat/invalid/raw-environment.json",
+    "path": "fixtures/schema/worktree-heartbeat/invalid/raw-environment.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat-ack/valid/basic.json",
+    "path": "fixtures/schema/worktree-heartbeat-ack/valid/basic.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat-ack/valid/reconcile.json",
+    "path": "fixtures/schema/worktree-heartbeat-ack/valid/reconcile.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat-ack",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat-ack/invalid/__unexpected.json",
+    "path": "fixtures/schema/worktree-heartbeat-ack/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-heartbeat-ack/invalid/missing-registered-count.json",
+    "path": "fixtures/schema/worktree-heartbeat-ack/invalid/missing-registered-count.json",
+    "kind": "schema",
+    "schema": "worktree-heartbeat-ack",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-registration/valid/basic.json",
+    "path": "fixtures/schema/worktree-registration/valid/basic.json",
+    "kind": "schema",
+    "schema": "worktree-registration",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-registration/invalid/__unexpected.json",
+    "path": "fixtures/schema/worktree-registration/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "worktree-registration",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-registration/invalid/path-alias.json",
+    "path": "fixtures/schema/worktree-registration/invalid/path-alias.json",
+    "kind": "schema",
+    "schema": "worktree-registration",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-release/valid/basic.json",
+    "path": "fixtures/schema/worktree-release/valid/basic.json",
+    "kind": "schema",
+    "schema": "worktree-release",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-release/invalid/__unexpected.json",
+    "path": "fixtures/schema/worktree-release/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "worktree-release",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-release/invalid/missing-proof-claim.json",
+    "path": "fixtures/schema/worktree-release/invalid/missing-proof-claim.json",
+    "kind": "schema",
+    "schema": "worktree-release",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-release/invalid/retired-fields.json",
+    "path": "fixtures/schema/worktree-release/invalid/retired-fields.json",
+    "kind": "schema",
+    "schema": "worktree-release",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/worktree-release/invalid/turn-completion.json",
+    "path": "fixtures/schema/worktree-release/invalid/turn-completion.json",
+    "kind": "schema",
+    "schema": "worktree-release",
+    "verdict": "rejected",
+    "code": null
+  }
+]

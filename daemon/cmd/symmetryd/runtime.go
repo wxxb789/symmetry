@@ -19,6 +19,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
@@ -114,7 +115,7 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, errors.New("daemon is not enrolled")
 	}
-	if err := store.AdoptEnrollmentScope(ctx, enrollment.Scope()); err != nil {
+	if err := store.VerifyAndBindEnrollmentScope(ctx, enrollment.Scope()); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
@@ -155,16 +156,6 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		scrubbed, _, err := boundary.Envelope(raw)
 		return scrubbed, err
 	})
-	// Enforce the scrubbing boundary structurally on every outbox insertion
-	// through this runtime's store so raw bytes cannot bypass scrubbing.
-	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
-		if scrubbed, _, err := boundary.Envelope(raw); err == nil {
-			return scrubbed, nil
-		}
-		scrubbed, _, err := boundary.StructuredPayload(raw)
-		return scrubbed, err
-	})
-
 	runtime := &daemonRuntime{
 		client:     client,
 		store:      store,
@@ -173,6 +164,8 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		boundary:   boundary,
 		custody:    custody,
 	}
+	// The store refuses every outbox insertion until this boundary is bound.
+	store.SetOutboxScrubber(runtime.scrubStructured)
 	runtime.refs.Store(1)
 	return runtime, nil
 }
@@ -329,58 +322,25 @@ func (r *daemonRuntime) scrubText(raw []byte) ([]byte, error) {
 	return scrubbed, nil
 }
 
-// journalOutbox persists one scrubbed effect before any HTTP attempt.
-func (r *daemonRuntime) journalOutbox(ctx context.Context, id, kind string, payload []byte) error {
-	if r == nil || r.boundary == nil {
-		return egress.ErrUnavailable
+// outbox binds the durable receipt outbox to this runtime's store, Control
+// client, instance credential and mandatory scrubbing boundary.
+func (r *daemonRuntime) outbox() *outbox.Outbox {
+	return &outbox.Outbox{
+		Store:            r.store,
+		Client:           r.client,
+		Token:            r.token,
+		SettleSwitchStop: r.settleSwitchStop,
 	}
-	return r.boundary.EnqueueOutbox(ctx, r.store, id, kind, payload)
-}
-
-// journalPreScrubbedOutbox persists one payload that already passed through the
-// mandatory egress boundary without re-scrubbing, so the journaled bytes stay
-// byte-for-byte identical to the body sent on the initial attempt and replay.
-func (r *daemonRuntime) journalPreScrubbedOutbox(ctx context.Context, id, kind string, payload []byte) error {
-	if r == nil || r.boundary == nil || r.store == nil {
-		return egress.ErrUnavailable
-	}
-	return r.store.EnqueuePreScrubbedOutbox(ctx, state.OutboxItem{ID: id, Kind: kind, Payload: payload})
-}
-
-// journalCanonicalOutboxPair scrubs each payload ONCE through the mandatory
-// boundary, atomically persists both exact scrubbed byte slices into SQLite in
-// one transaction, and returns those exact canonical byte slices so initial HTTP
-// send and replay send byte-for-byte identical payloads (P1-06, P1-09).
-func (r *daemonRuntime) journalCanonicalOutboxPair(
-	ctx context.Context,
-	id1, kind1 string, raw1 []byte,
-	id2, kind2 string, raw2 []byte,
-) ([]byte, []byte, error) {
-	if r == nil || r.boundary == nil {
-		return nil, nil, egress.ErrUnavailable
-	}
-	s1, err := r.scrubStructured(raw1)
-	if err != nil {
-		return nil, nil, err
-	}
-	s2, err := r.scrubStructured(raw2)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := r.store.EnqueuePreScrubbedOutboxPair(ctx,
-		state.OutboxItem{ID: id1, Kind: kind1, Payload: s1},
-		state.OutboxItem{ID: id2, Kind: kind2, Payload: s2},
-	); err != nil {
-		return nil, nil, err
-	}
-	return s1, s2, nil
 }
 
 // enrollmentToken verifies the persisted keychain reference and token digest
 // before the daemon presents itself to Control.
 func enrollmentToken(ctx context.Context, enrollment *state.Enrollment) (string, error) {
+	if enrollment.InstanceID == "" {
+		return "", errors.New("enrollment has no instance identity")
+	}
 	if enrollment.SecretRef == "" {
-		return "", errors.New("enrollment predates the keychain; re-run symmetryd enroll")
+		return "", errors.New("enrollment has no secret reference; re-run symmetryd enroll")
 	}
 	expected := secrets.Ref(enrollment.ControlURL, enrollment.InstanceID)
 	if enrollment.SecretRef != expected {

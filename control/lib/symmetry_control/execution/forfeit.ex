@@ -4,9 +4,9 @@ defmodule SymmetryControl.Execution.Forfeit do
 
   A revocation or explicit loss declaration advances `instances.revoke_epoch` once and
   settles every remaining Run of that instance through one idempotent
-  `(instance_id, revoke_epoch)` command. Unended Runs end as `forfeited`; their Requests
-  settle to `held_for_human` without requeue; unstopped writer Runs receive one immutable
-  administrative stop and release only their own claim. Real `run_stops` evidence and
+  `(instance_id, revoke_epoch)` command. Unended Runs end as `forfeited` through
+  `SymmetryControl.Execution.RunEnd` without requeue; their occupancy is settled by the
+  `:admin_stop` cause of `SymmetryControl.Worktrees.Occupancy`. Real Stop Proofs and
   committed terminals are never overwritten, and a forfeiture is never physical stop
   evidence.
   """
@@ -14,19 +14,16 @@ defmodule SymmetryControl.Execution.Forfeit do
   import Ecto.Query
 
   alias SymmetryControl.Accounts
-  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Execution.ForfeitLedger
+  alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.StateVersion
-
-  @active_request_states ["pending", "running", "applied"]
+  alias SymmetryControl.Worktrees.Occupancy
 
   @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, atom()}
   def revoke_instance(instance_id, user_id) do
@@ -84,43 +81,12 @@ defmodule SymmetryControl.Execution.Forfeit do
           )
         )
 
-      administrative_stops =
-        Repo.all(
-          from(s in "run_admin_stops",
-            where: s.instance_id == ^instance_uuid,
-            order_by: [asc: s.run_id],
-            select: %{
-              run_id: s.run_id,
-              revoke_epoch: s.revoke_epoch,
-              worktree_id: s.worktree_id,
-              recorded_at: s.recorded_at
-            }
-          )
-        )
-
       live_run_ids =
         Repo.all(
           from(r in "runs",
             where: r.instance_id == ^instance_uuid and is_nil(r.terminal_transition_id),
             order_by: [asc: r.id],
             select: r.id
-          )
-        )
-
-      occupied =
-        Repo.all(
-          from(c in "worktree_claims",
-            where:
-              c.instance_id == ^instance_uuid and
-                (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id) or
-                   not is_nil(c.active_switch_id)),
-            order_by: [asc: c.worktree_id],
-            select: %{
-              worktree_id: c.worktree_id,
-              owner_run_id: c.owner_run_id,
-              fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-              active_switch_id: c.active_switch_id
-            }
           )
         )
 
@@ -132,9 +98,9 @@ defmodule SymmetryControl.Execution.Forfeit do
          "revoked_at" => iso8601(instance.revoked_at),
          "revoke_epoch" => instance.revoke_epoch,
          "forfeits" => Enum.map(forfeits, &forfeit_view/1),
-         "administrative_stops" => Enum.map(administrative_stops, &admin_stop_view/1),
+         "administrative_stops" => Enum.map(Occupancy.admin_stops(UUID.string(instance_uuid)), &admin_stop_view/1),
          "live_run_ids" => Enum.map(live_run_ids, &UUID.string/1),
-         "occupied_worktrees" => Enum.map(occupied, &occupied_view/1)
+         "occupied_worktrees" => Enum.map(Occupancy.held_claims(UUID.string(instance_uuid)), &occupied_view/1)
        }}
     else
       _ -> {:error, :not_found}
@@ -278,7 +244,7 @@ defmodule SymmetryControl.Execution.Forfeit do
 
     if is_nil(ledger.settled_at) do
       snapshot = snapshot_instance(instance_uuid)
-      locks = lock_scope(instance_uuid, snapshot)
+      locks = Fence.lock_instance_scope!(instance_uuid, snapshot)
       verify_instance!(locks.instance, authority_uuid, revoke_epoch)
 
       state = %{
@@ -287,9 +253,7 @@ defmodule SymmetryControl.Execution.Forfeit do
         now: now,
         rooms: locks.rooms,
         requests: locks.requests,
-        leases: locks.leases,
-        claims: locks.claims,
-        switches_by_run: locks.switches_by_run,
+        switches_by_run: Enum.group_by(locks.handoffs, &UUID.string(&1.from_run_id), &UUID.string(&1.switch_id)),
         forfeited_runs: 0,
         preserved_terminals: 0,
         administrative_stops: 0,
@@ -362,8 +326,6 @@ defmodule SymmetryControl.Execution.Forfeit do
         )
       end
 
-    switch_bins = Enum.map(handoffs, & &1.switch_id)
-
     requests =
       Repo.all(
         from(r in "runs",
@@ -399,33 +361,17 @@ defmodule SymmetryControl.Execution.Forfeit do
 
     task_ids = Enum.map(task_ids, &UUID.string/1)
 
-    claims =
-      if run_bins == [] do
-        []
-      else
-        condition =
-          if switch_bins == [] do
-            dynamic(
-              [c],
-              c.instance_id == ^instance_uuid and
-                (c.owner_run_id in ^run_bins or c.fenced_until_stop_of_run_id in ^run_bins)
-            )
-          else
-            dynamic(
-              [c],
-              c.instance_id == ^instance_uuid and
-                (c.owner_run_id in ^run_bins or c.fenced_until_stop_of_run_id in ^run_bins or
-                   c.active_switch_id in ^switch_bins)
-            )
-          end
+    run_ids = Enum.map(runs, &UUID.string(&1.id))
+    switch_ids = Enum.map(handoffs, &UUID.string(&1.switch_id))
 
-        Repo.all(
-          from(c in "worktree_claims",
-            where: ^condition,
-            select: %{worktree_id: c.worktree_id}
-          )
-        )
-      end
+    claims =
+      instance_uuid
+      |> UUID.string()
+      |> Occupancy.held_claims()
+      |> Enum.filter(fn claim ->
+        claim.owner_run_id in run_ids or claim.fenced_until_stop_of_run_id in run_ids or
+          claim.active_switch_id in switch_ids
+      end)
 
     worktree_ids =
       (Enum.map(claims, & &1.worktree_id) ++
@@ -446,183 +392,11 @@ defmodule SymmetryControl.Execution.Forfeit do
       |> then(&Enum.uniq(request_room_ids ++ &1))
 
     %{
-      run_ids: Enum.map(runs, &UUID.string(&1.id)),
+      run_ids: run_ids,
       task_ids: task_ids,
       room_ids: room_ids,
       worktree_ids: worktree_ids
     }
-  end
-
-  defp lock_scope(instance_uuid, snapshot) do
-    lock_tasks(snapshot.task_ids)
-    rooms = lock_rooms(snapshot.room_ids)
-    lock_worktrees(snapshot.worktree_ids, instance_uuid)
-
-    instance =
-      Repo.one(
-        from(i in "instances",
-          where: i.id == ^instance_uuid,
-          select: %{owner_user_id: i.owner_user_id, revoked_at: i.revoked_at, revoke_epoch: i.revoke_epoch},
-          lock: "FOR SHARE"
-        )
-      )
-
-    runs = lock_runs(snapshot.run_ids)
-    handoffs = lock_handoffs(Enum.map(runs, & &1.id))
-    switches_by_run = Enum.group_by(handoffs, &UUID.string(&1.from_run_id), &UUID.string(&1.switch_id))
-    requests = lock_requests(Enum.map(runs, & &1.execution_request_id))
-    leases = lock_leases(Enum.map(runs, & &1.id))
-    claims = lock_claims(instance_uuid, Enum.map(runs, & &1.id), Enum.map(handoffs, & &1.switch_id))
-
-    %{
-      instance: instance,
-      rooms: rooms,
-      runs: runs,
-      switches_by_run: switches_by_run,
-      requests: requests,
-      leases: leases,
-      claims: claims
-    }
-  end
-
-  defp lock_tasks([]), do: []
-
-  defp lock_tasks(task_ids) do
-    task_bins = task_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    Repo.all(
-      from(t in "tasks",
-        where: t.id in ^task_bins,
-        order_by: [asc: t.id],
-        select: t.id,
-        lock: "FOR UPDATE"
-      )
-    )
-  end
-
-  defp lock_rooms([]), do: %{}
-
-  defp lock_rooms(room_ids) do
-    room_bins = room_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    from(w in "workrooms",
-      where: w.id in ^room_bins,
-      order_by: [asc: w.id],
-      select: map(w, ^Query.room_columns()),
-      lock: "FOR UPDATE"
-    )
-    |> Repo.all()
-    |> Enum.map(&Query.normalize_room/1)
-    |> Map.new(&{&1.id, &1})
-  end
-
-  defp lock_worktrees([], _instance_uuid), do: :ok
-
-  defp lock_worktrees(worktree_ids, instance_uuid) do
-    worktree_bins = worktree_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    Repo.all(
-      from(w in "worktrees",
-        where: w.id in ^worktree_bins and w.instance_id == ^instance_uuid,
-        order_by: [asc: w.id],
-        select: w.id,
-        lock: "FOR UPDATE"
-      )
-    )
-
-    :ok
-  end
-
-  defp lock_runs([]), do: []
-
-  defp lock_runs(run_ids) do
-    run_ids
-    |> Enum.sort()
-    |> Enum.map(&Fence.lock_run!/1)
-  end
-
-  defp lock_handoffs([]), do: []
-
-  defp lock_handoffs(run_ids) do
-    run_bins = run_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    Repo.all(
-      from(h in "agent_switch_handoffs",
-        where: h.from_run_id in ^run_bins,
-        order_by: [asc: h.switch_id],
-        select: %{
-          switch_id: h.switch_id,
-          from_run_id: h.from_run_id,
-          worktree_id: h.worktree_id,
-          task_id: h.task_id
-        },
-        lock: "FOR SHARE"
-      )
-    )
-  end
-
-  defp lock_requests([]), do: %{}
-
-  defp lock_requests(request_ids) do
-    request_ids
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.map(&Fence.lock_request!/1)
-    |> Map.new(&{&1.id, &1})
-  end
-
-  defp lock_leases([]), do: %{}
-
-  defp lock_leases(run_ids) do
-    run_bins = run_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    from(l in "leases",
-      where: l.run_id in ^run_bins,
-      order_by: [asc: l.run_id],
-      select: %{run_id: l.run_id, runtime_epoch: l.runtime_epoch},
-      lock: "FOR UPDATE"
-    )
-    |> Repo.all()
-    |> Map.new(&{UUID.string(&1.run_id), &1})
-  end
-
-  defp lock_claims(_instance_uuid, [], _switch_ids), do: []
-
-  defp lock_claims(instance_uuid, run_ids, switch_ids) do
-    run_bins = run_ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
-
-    condition =
-      if switch_ids == [] do
-        dynamic(
-          [c],
-          c.instance_id == ^instance_uuid and
-            (c.owner_run_id in ^run_bins or c.fenced_until_stop_of_run_id in ^run_bins)
-        )
-      else
-        dynamic(
-          [c],
-          c.instance_id == ^instance_uuid and
-            (c.owner_run_id in ^run_bins or c.fenced_until_stop_of_run_id in ^run_bins or
-               c.active_switch_id in ^switch_ids)
-        )
-      end
-
-    Repo.all(
-      from(c in "worktree_claims",
-        where: ^condition,
-        order_by: [asc: c.worktree_id],
-        select: %{
-          instance_id: c.instance_id,
-          worktree_id: c.worktree_id,
-          owner_run_id: c.owner_run_id,
-          owner_fence: c.owner_fence,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-          lock_version: c.lock_version
-        },
-        lock: "FOR UPDATE"
-      )
-    )
   end
 
   defp verify_instance!(nil, _authority_uuid, _revoke_epoch), do: Repo.rollback(:not_found)
@@ -648,236 +422,42 @@ defmodule SymmetryControl.Execution.Forfeit do
   defp verify_replay_instance!(_instance, _authority_uuid, _revoke_epoch), do: :ok
 
   defp settle_run(run, state) do
-    request = Map.get(state.requests, run.execution_request_id)
-    room = request && Map.get(state.rooms, request.workroom_id)
+    request = Map.fetch!(state.requests, run.execution_request_id)
+    room = Map.fetch!(state.rooms, request.workroom_id)
+    ended = RunEnd.end!(%Fence{run: run, request: request, room: room}, :forfeit)
+    count = if ended.ended?, do: :forfeited_runs, else: :preserved_terminals
 
-    state =
-      if is_nil(run.terminal_transition_id) do
-        state
-        |> forfeit_terminal(run, room)
-        |> Map.update!(:forfeited_runs, &(&1 + 1))
-      else
-        %{state | preserved_terminals: state.preserved_terminals + 1}
-      end
-
-    SymmetryControl.Workrooms.TurnReceipts.close_open_for_run!(run.id, "forfeited")
-    state = expire_approvals(run, room, state)
-    state = settle_request(request, run, room, state)
-    maybe_admin_stop(run, state, Map.get(state.switches_by_run, run.id, []))
-  end
-
-  defp forfeit_terminal(state, run, room) do
-    transition_id = "forfeit-" <> run.id
-
-    body = %{
-      "schema_version" => "symmetry.v2.terminal_transition",
-      "claim_id" => UUID.string(run.claim_id),
-      "transition_id" => transition_id,
-      "state" => "forfeited"
+    state = %{
+      state
+      | rooms: Map.put(state.rooms, ended.room.id, ended.room),
+        requests: Map.put(state.requests, ended.request.id, ended.request),
+        approval_events: state.approval_events ++ ended.approval_events,
+        changed_rooms: Enum.reduce(ended.rooms, state.changed_rooms, &MapSet.put(&2, &1))
     }
 
-    digest = CanonicalJson.sha256(body)
-    run_bin = UUID.dump!(run.id)
-    now = state.now
+    state = Map.update!(state, count, &(&1 + 1))
+    release_occupancy(run, state)
+  end
 
-    {1, _rows} =
-      Repo.update_all(
-        from(r in "runs",
-          where: r.id == ^run_bin and is_nil(r.terminal_transition_id)
-        ),
-        set: [
-          state: "forfeited",
-          terminal_transition_id: transition_id,
-          terminal_body_sha256: digest,
-          terminal_body: body,
-          terminal_accepted_at: now,
-          active_turn_id: nil,
-          active_turn_steer_mode: nil,
-          updated_at: now
-        ]
+  defp release_occupancy(run, state) do
+    settled =
+      Occupancy.release!(
+        {:admin_stop,
+         %{
+           instance_id: UUID.string(state.instance_uuid),
+           revoke_epoch: state.revoke_epoch,
+           run: run,
+           switch_ids: Map.get(state.switches_by_run, run.id, []),
+           recorded_at: state.now
+         }}
       )
 
-    %{state | changed_rooms: mark_room(state.changed_rooms, room)}
-  end
-
-  defp expire_approvals(_run, nil, state), do: state
-
-  defp expire_approvals(run, room, state) do
-    events = Approvals.expire_for_run!(room, run.id)
-
-    if events == [] do
+    %{
       state
-    else
-      last_seq = events |> List.last() |> Map.fetch!("seq")
-      rooms = Map.put(state.rooms, room.id, %{room | room_seq: last_seq})
-
-      %{
-        state
-        | rooms: rooms,
-          approval_events: state.approval_events ++ events,
-          changed_rooms: MapSet.put(state.changed_rooms, room.id)
-      }
-    end
+      | administrative_stops: state.administrative_stops + settled.recorded,
+        changed_rooms: Enum.into(settled.rooms, state.changed_rooms)
+    }
   end
-
-  defp settle_request(nil, _run, _room, state), do: state
-
-  defp settle_request(request, run, room, state) do
-    if request.state in @active_request_states and request.current_generation == run.generation do
-      Admission.update_request!(request.id, state: "held_for_human")
-
-      %{
-        state
-        | requests: Map.put(state.requests, request.id, %{request | state: "held_for_human"}),
-          changed_rooms: mark_room(state.changed_rooms, room)
-      }
-    else
-      state
-    end
-  end
-
-  defp maybe_admin_stop(run, state, switch_ids) do
-    claims = claims_for_run(state.claims, run.id, switch_ids)
-    state = clear_claims(claims, run, state, switch_ids)
-
-    cond do
-      run.access_mode != "writer" ->
-        state
-
-      real_stop?(run.id) ->
-        state
-
-      admin_stop_exists?(run.id) ->
-        state
-
-      true ->
-        worktree_id = admin_stop_worktree(claims, run, state)
-        run_bin = UUID.dump!(run.id)
-
-        {inserted, _rows} =
-          Repo.insert_all(
-            "run_admin_stops",
-            [
-              %{
-                run_id: run_bin,
-                instance_id: state.instance_uuid,
-                revoke_epoch: state.revoke_epoch,
-                worktree_id: UUID.dump_or_nil(worktree_id),
-                recorded_at: state.now
-              }
-            ],
-            on_conflict: :nothing
-          )
-
-        %{state | administrative_stops: state.administrative_stops + inserted}
-    end
-  end
-
-  defp claims_for_run(claims, run_id, switch_ids) do
-    Enum.filter(claims, fn claim ->
-      UUID.string(claim.owner_run_id) == run_id or
-        UUID.string(claim.fenced_until_stop_of_run_id) == run_id or
-        UUID.string(claim.active_switch_id) in switch_ids
-    end)
-  end
-
-  defp clear_claims([], _run, state, _switch_ids), do: state
-
-  defp clear_claims(claims, run, state, switch_ids) do
-    now = state.now
-
-    Enum.reduce(claims, state, fn claim, acc ->
-      claim_bin = claim.worktree_id
-
-      owner_matches? = UUID.string(claim.owner_run_id) == run.id
-      fenced_matches? = UUID.string(claim.fenced_until_stop_of_run_id) == run.id
-      switch_matches? = UUID.string(claim.active_switch_id) in switch_ids
-
-      if owner_matches? or fenced_matches? or switch_matches? do
-        set =
-          []
-          |> maybe_clear(:owner_run_id, owner_matches?, nil)
-          |> maybe_clear(:owner_fence, owner_matches?, nil)
-          |> maybe_clear(:fenced_until_stop_of_run_id, fenced_matches?, nil)
-          |> maybe_clear(:active_switch_id, switch_matches?, nil)
-          |> Keyword.merge(lock_version: claim.lock_version + 1, updated_at: now)
-
-        {updated, _rows} =
-          Repo.update_all(
-            from(c in "worktree_claims",
-              where:
-                c.instance_id == ^state.instance_uuid and
-                  c.worktree_id == ^claim_bin and c.lock_version == ^claim.lock_version
-            ),
-            set: set
-          )
-
-        if updated != 1, do: Repo.rollback(:ownership_lost)
-
-        extra_rooms = Query.room_ids_for_worktree(UUID.string(state.instance_uuid), UUID.string(claim.worktree_id))
-
-        updated_claim = %{
-          claim
-          | owner_run_id: if(owner_matches?, do: nil, else: claim.owner_run_id),
-            owner_fence: if(owner_matches?, do: nil, else: claim.owner_fence),
-            fenced_until_stop_of_run_id: if(fenced_matches?, do: nil, else: claim.fenced_until_stop_of_run_id),
-            active_switch_id: if(switch_matches?, do: nil, else: claim.active_switch_id),
-            lock_version: claim.lock_version + 1
-        }
-
-        %{
-          acc
-          | claims:
-              Enum.map(acc.claims, fn row -> if row.worktree_id == claim.worktree_id, do: updated_claim, else: row end),
-            changed_rooms: Enum.reduce(extra_rooms, acc.changed_rooms, &MapSet.put(&2, &1))
-        }
-      else
-        acc
-      end
-    end)
-  end
-
-  defp maybe_clear(set, key, true, value), do: Keyword.put(set, key, value)
-  defp maybe_clear(set, _key, false, _value), do: set
-
-  defp admin_stop_worktree([claim | _], _run, _state), do: UUID.string(claim.worktree_id)
-
-  defp admin_stop_worktree([], run, state) do
-    case task_worktree(run.execution_request_id, state.instance_uuid) do
-      nil -> nil
-      worktree_id -> UUID.string(worktree_id)
-    end
-  end
-
-  defp task_worktree(execution_request_id, instance_uuid) do
-    Repo.one(
-      from(e in "execution_requests",
-        left_join: w in "workrooms",
-        on: w.id == e.workroom_id,
-        left_join: t in "tasks",
-        on: t.id == coalesce(e.task_id, w.task_id),
-        where:
-          e.id == ^UUID.dump!(execution_request_id) and
-            t.host_instance_id == ^instance_uuid,
-        select: t.worktree_id
-      )
-    )
-  end
-
-  defp real_stop?(run_id) do
-    run_bin = UUID.dump!(run_id)
-
-    Repo.exists?(from(s in "run_stops", where: s.run_id == ^run_bin)) or
-      Repo.exists?(from(s in "run_stops_legacy", where: s.run_id == ^run_bin))
-  end
-
-  defp admin_stop_exists?(run_id) do
-    run_bin = UUID.dump!(run_id)
-    Repo.exists?(from(s in "run_admin_stops", where: s.run_id == ^run_bin))
-  end
-
-  defp mark_room(changed, nil), do: changed
-  defp mark_room(changed, room), do: MapSet.put(changed, room.id)
 
   defp ledger_receipt(instance_uuid, ledger, outcome) do
     %{
@@ -908,19 +488,19 @@ defmodule SymmetryControl.Execution.Forfeit do
 
   defp admin_stop_view(row) do
     %{
-      "run_id" => UUID.string(row.run_id),
+      "run_id" => row.run_id,
       "revoke_epoch" => row.revoke_epoch,
-      "worktree_id" => UUID.string(row.worktree_id),
+      "worktree_id" => row.worktree_id,
       "recorded_at" => iso8601(row.recorded_at)
     }
   end
 
-  defp occupied_view(row) do
+  defp occupied_view(claim) do
     %{
-      "worktree_id" => UUID.string(row.worktree_id),
-      "owner_run_id" => UUID.string(row.owner_run_id),
-      "fenced_until_stop_of_run_id" => UUID.string(row.fenced_until_stop_of_run_id),
-      "active_switch_id" => UUID.string(row.active_switch_id)
+      "worktree_id" => claim.worktree_id,
+      "owner_run_id" => claim.owner_run_id,
+      "fenced_until_stop_of_run_id" => claim.fenced_until_stop_of_run_id,
+      "active_switch_id" => claim.active_switch_id
     }
   end
 
