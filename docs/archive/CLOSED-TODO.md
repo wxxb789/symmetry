@@ -8624,3 +8624,17 @@ Moved on 2027-01-02 from branch `fix/refactor-followups`.
       `ErrWorktreeReleaseNotProven` while keeping the lock) has no direct test; it needs a
       stop-failure seam in `supervise` or `proc`. Closed: `TestExitWithoutAStopProofKeepsTheLock`
       (`daemon/internal/execution/supervised_run_test.go`) covers it.
+
+## SEO / repository metadata (closed 2027-01-01)
+
+- [x] Upload `docs/assets/symmetry-social-preview.png` as the GitHub social
+      preview. GitHub has no REST/GraphQL API for this: open
+      **Settings → Social preview → Edit → Upload an image**, then confirm the
+      card renders on the repository page. The image is 1280×640 and mirrors the
+      README banner (`docs/assets/symmetry-banner.png`).
+
+      **Closed as not pursued (2027-01-01, branch `docs/todo-cleanup`):** the owner chose to skip
+      the upload, so the repository keeps GitHub's generated card. The preview and the README
+      banner were still re-rendered from `docs/assets/seo/`, dropping the stale `pre-0.0.1` pill and
+      naming the current native adapters, so a later upload can use
+      `docs/assets/symmetry-social-preview.png` as committed.
