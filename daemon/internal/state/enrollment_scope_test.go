@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
@@ -85,7 +86,7 @@ func TestEnrollmentPurgesScopedStateOnlyWhenTheScopeChanges(t *testing.T) {
 
 func TestReplacedScopeFailsClosed(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	stale := statetest.OpenAt(t, path)
 	scope := statetest.Enroll(t, stale, controlURL).Scope()
 	replacement := statetest.OpenAt(t, path)
@@ -127,7 +128,7 @@ func TestReplacedScopeFailsClosed(t *testing.T) {
 
 func TestBindingAScopeVerifiesTheEnrollmentRowAndDeletesNothing(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	store := statetest.OpenAt(t, path)
 	scope := state.EnrollmentScope(controlURL, statetest.InstanceID)
 	if err := store.VerifyAndBindEnrollmentScope(ctx, scope); !errors.Is(err, state.ErrEnrollmentScopeMismatch) {

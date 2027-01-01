@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 )
 
 // A scoped read verifies the scope and reads its rows in one snapshot, so an
@@ -12,7 +14,7 @@ import (
 func TestScopedReadSeesOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	open := func() *Store {
 		store, err := Open(path)
 		if err != nil {

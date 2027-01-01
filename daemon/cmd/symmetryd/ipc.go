@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,9 +37,21 @@ func runViaResident(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
-	health, healthErr := resident.CheckHealth(probeCtx, endpoint)
-	cancelProbe()
+	// Refuse an unsafe directory before connecting to a socket inside it. A
+	// missing one means no serve is running, and is not dialed: it could appear
+	// unverified in between.
+	var health resident.Health
+	healthErr := config.VerifyPrivateStateDir(statePath)
+	switch {
+	case healthErr == nil:
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+		health, healthErr = resident.CheckHealth(probeCtx, endpoint)
+		cancelProbe()
+	case errors.Is(healthErr, fs.ErrNotExist):
+		healthErr = fmt.Errorf("%w: %w", localipc.ErrNotRunning, healthErr)
+	default:
+		return healthErr
+	}
 	switch {
 	case healthErr != nil:
 		if ctx.Err() != nil {

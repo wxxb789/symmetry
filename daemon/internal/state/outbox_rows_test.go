@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
@@ -48,7 +49,7 @@ func TestOutboxRowIdentityIsImmutableAndAckIsIdempotent(t *testing.T) {
 
 func TestOutboxSequenceSurvivesReopenAndIsNeverReused(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	store := statetest.OpenAt(t, path)
 	for _, id := range []string{"z", "a", "m"} {
 		must(t, store.EnqueuePreScrubbedOutbox(ctx, effect(id)))

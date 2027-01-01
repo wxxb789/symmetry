@@ -1,6 +1,6 @@
-// Package testkit groups the daemon's shared test infrastructure. Only _test.go
-// files (and other testkit packages) may import it or its subpackages;
-// production code never does.
+// Package testkit groups the daemon's shared test infrastructure and holds the
+// few helpers that need no package of their own. Only _test.go files (and other
+// testkit packages) may import it or its subpackages; production code never does.
 //
 //   - gitrepo: throwaway Git repositories copied from a per-process template.
 //   - statetest: a fresh state.Store, enrollment, worktree and admitted writer.

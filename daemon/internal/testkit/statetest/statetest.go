@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
@@ -22,10 +23,12 @@ const (
 	InstanceToken = "instance-token"
 )
 
-// Open returns a store with a fresh schema in its own temporary directory.
+// Open returns a store with a fresh schema in its own temporary directory. The
+// store creates that directory, so it is private whatever the temp root grants
+// and whatever the umask.
 func Open(t testing.TB) *state.Store {
 	t.Helper()
-	return OpenAt(t, filepath.Join(t.TempDir(), "state.db"))
+	return OpenAt(t, filepath.Join(testkit.PrivateTempDir(t), "private", "state.db"))
 }
 
 // OpenAt opens the store at path, for example to restart over store.Path()
