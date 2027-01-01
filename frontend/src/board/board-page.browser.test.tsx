@@ -103,3 +103,12 @@ it("restores the saved scroll offset, paging forward until a later-page offset i
   ));
   await expect.poll(() => scroller().scrollTop).toBe(1700);
 });
+
+it("stops a new task title at the request contract's bound", async () => {
+  stubFetch({ "GET /portal/api/board": board({ tasks: [] }) });
+  renderAtRoute("/portal/projects", () => <BoardPage />);
+  await page.getByRole("button", { name: "New Task" }).click();
+  const title = page.getByRole("textbox", { name: "Title" });
+  await userEvent.fill(title, "x".repeat(241));
+  await expect.element(title).toHaveValue("x".repeat(240));
+});

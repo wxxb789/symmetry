@@ -14,6 +14,7 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.ReceiptValidation
@@ -24,7 +25,7 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.StateVersion
 
-  require Fence
+  require Lease
 
   @stages ~w(implement simplify review gates publish)
   @admitted_states ~w(dispatch_admitted running)
@@ -633,7 +634,7 @@ defmodule SymmetryControl.Gdd.Intents do
               (g.state in ["potentially_issued", "unknown_needs_readback"] or
                  (g.state == "dispatch_admitted" and
                     (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
-                       l.claim_id != r.claim_id or not Fence.live_lease_where(l.expires_at, ^now))))
+                       l.claim_id != r.claim_id or not Lease.live_lease_where(l.expires_at, ^now))))
           )
 
         :all ->
@@ -646,7 +647,7 @@ defmodule SymmetryControl.Gdd.Intents do
                  (g.state in ["potentially_issued", "unknown_needs_readback"] or
                     (g.state == "dispatch_admitted" and
                        (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
-                          l.claim_id != r.claim_id or not Fence.live_lease_where(l.expires_at, ^now)))))
+                          l.claim_id != r.claim_id or not Lease.live_lease_where(l.expires_at, ^now)))))
           )
       end
 
@@ -717,7 +718,7 @@ defmodule SymmetryControl.Gdd.Intents do
 
     run_state_ok? = run.state in ["claimed", "running"] or terminal_replay_ok?
 
-    lease_ok? = terminal_replay_ok? or Fence.lease_live?(fence.lease.expires_at, now)
+    lease_ok? = terminal_replay_ok? or Lease.lease_live?(fence.lease.expires_at, now)
 
     if (request.task_id || fence.room.task_id) != task.id or
          not run_state_ok? or
@@ -815,7 +816,7 @@ defmodule SymmetryControl.Gdd.Intents do
           r.id == type(^run_id, :binary_id) and
             r.state in ["claimed", "running"] and
             l.claim_id == r.claim_id and
-            Fence.live_lease_where(l.expires_at, ^now)
+            Lease.live_lease_where(l.expires_at, ^now)
       )
     )
   end

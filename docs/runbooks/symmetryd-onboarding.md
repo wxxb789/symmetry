@@ -257,6 +257,61 @@ prints `daemon is not enrolled`, so §5.2 must repeat its `XDG_STATE_HOME` here.
 collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CONFIG`/
 `SYMMETRY_COLLECT_ROOTS`), `recover` also replays the collector outbox from the unified state database; no separate collector database exists.
 
+### 6.1 Stranded writer
+
+`status` and `recover` print the line below, and `serve` logs it, when a writer launch has
+no live owner and no Stop Proof. `recover` does not clear it: the Writer Lock stays held.
+
+```text
+stranded writer: worktree <id> run <id> claim <id> has no Stop Proof, so its Writer Lock stays held. ...
+```
+
+The only way out is a full reset of this instance. It ends every unfinished Run of the
+instance as forfeited and holds their requests for a human, and it discards everything in the
+local state directory, including unsent outbox receipts, collector cursors and harness state.
+
+1. Confirm that no process of the named Run is still writing to the worktree.
+2. Stop `serve`. Run `symmetryd status` and record the instance id, the instance kind and the
+   state directory named in the stranded line. Then run `symmetryd recover` to deliver the
+   receipts that can still be sent; after the next step they cannot.
+3. Forfeit the instance by revoking it. The portal has no control for this, so call the API
+   as the instance owner. Copy the session cookie (`__Host-sym_sess`) from a signed-in
+   browser, read `csrf_token` from `GET /portal/api/session`, and use `protocol_version`
+   from `contracts/generated/protocol-manifest.json` of the deployed release. The cookie and the
+   CSRF token are credentials; do not store them.
+
+   ```sh
+   curl -sS https://<PHX_HOST>/portal/api/session \
+     -H "Cookie: __Host-sym_sess=$SESSION" \
+     -H "X-Symmetry-Protocol-Version: $PROTOCOL_VERSION"
+
+   curl -sS -i -X POST https://<PHX_HOST>/api/v2/instances/<instance-id>/revoke \
+     -H "Cookie: __Host-sym_sess=$SESSION" \
+     -H "X-Symmetry-CSRF: $CSRF_TOKEN" \
+     -H "Origin: https://<PHX_HOST>" \
+     -H "X-Symmetry-Protocol-Version: $PROTOCOL_VERSION"
+   ```
+
+   `Origin` must equal Control's `SYMMETRY_PUBLIC_ORIGIN` exactly. Success is `204`;
+   repeating the call is safe.
+4. Delete the state directory. If `--state` or `SYMMETRY_STATE_DB` points into a directory
+   that holds other files, delete only `state.db`, `state.db-wal` and `state.db-shm`.
+5. Enroll the same identity again, with the state and credential-store settings of §5. A plain
+   `enroll` is refused because the instance is revoked, and the deleted state no longer
+   remembers the id, URL or kind:
+
+   ```sh
+   symmetryd enroll --re-enroll --instance-id <instance-id> --control https://<PHX_HOST>
+   ```
+
+   Add `--automation` for an automation instance, and the same `--hostname` if the first
+   enrollment set one (the machine identity is derived from it). Revocation and
+   re-enrollment clear an automation instance's isolated VCS custody attestation, so an
+   operator must attest it again (`POST /api/v2/instances/<instance-id>/vcs-custody-attestation`)
+   before the runner can publish.
+
+Re-enrolling without deleting the state directory keeps the stranded record and its lock.
+
 ## 7. Replace the binary and troubleshoot
 
 - Stop `serve`, replace the binary, then run `status` before restarting `serve`. Until 1.0 a
@@ -282,8 +337,8 @@ collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CON
 - `symmetryd version` mismatch after replacing the binary means the service is still running the
   old binary; restart the unit.
 - Enrollment fails on a non-loopback HTTP control URL: use HTTPS.
-- Linux launch fails closed without `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9+ and a host
-  policy that permits it); there is no numeric-PID fallback.
+- A stop that reports `process tree is still running` inside a container usually means PID 1
+  does not reap orphans. Use `docker run --init` or tini (the published daemon image does).
 - Lease diagnostics report clock skew; synchronize the host with NTP.
 - `symmetryd probe --timeout 5s` prints the observed coding-agent capability matrix as
   JSON without starting supervision. `5s` is the maximum; larger values are rejected.

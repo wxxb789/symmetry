@@ -15,6 +15,7 @@ defmodule SymmetryControl.Harness do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.HarnessArtifacts
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -975,5 +976,5 @@ defmodule SymmetryControl.Harness do
 
   defp uuid_text(value), do: UUID.string(value)
 
-  defp now, do: DateTime.utc_now()
+  defp now, do: Clock.now()
 end

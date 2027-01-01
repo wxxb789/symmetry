@@ -158,7 +158,7 @@ func (c *Client) CreateGddIntent(ctx context.Context, instanceToken string, req 
 		return nil, err
 	}
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/gdd/intents", body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-create"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/gdd/intents", body, "gdd-created-intent-view", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-create"}); err != nil {
 		return nil, err
 	}
 	return &intent, nil
@@ -233,7 +233,7 @@ func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, ru
 	}
 	path := "/api/v2/gdd/intents/" + url.PathEscape(intentID) + "/admit"
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-admit"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "gdd-admitted-intent-view", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-admit"}); err != nil {
 		return nil, err
 	}
 	return &intent, nil

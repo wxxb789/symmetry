@@ -18,15 +18,10 @@ func newStoppedWriter(t testing.TB) *writerFixture {
 	f := newRunFixture(t, "writer")
 	ctx := context.Background()
 	admission := statetest.AdmitWriter(t, f.rt.store, state.AdmissionJournal{WorktreeID: f.localID}, f.spec.runID)
-	if err := f.rt.store.SetWriterLaunch(ctx, f.localID, f.spec.runID, admission.ClaimID, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.rt.store.RecordWriterStop(ctx, state.WorktreeRelease{
+	statetest.StopWriter(t, f.rt.store, state.WorktreeRelease{
 		WorktreeID: f.localID, OwnerRunID: f.spec.runID, ClaimID: admission.ClaimID,
 		OSMechanism: "windows_job_object", Pid: 42, WorktreePath: f.repo.Dir,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if err := f.rt.store.MarkWorktreesReported(ctx, []string{f.localID}, utcNow()); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Portal.Inbox do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Clock
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs.Run
@@ -214,7 +215,7 @@ defmodule SymmetryControl.Portal.Inbox do
   end
 
   defp pending_relays(team_bin, user_bin) do
-    now = DateTime.utc_now()
+    now = Clock.now()
 
     from(r in "worktree_relay_transfers",
       join: t in "tasks",

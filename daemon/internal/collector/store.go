@@ -28,12 +28,6 @@ type OutboxAuthRef struct {
 	Binding          Binding `json:"binding"`
 }
 
-// unbound reports a stage staged without any replay-authorization descriptor,
-// which leaves nothing for the authority to re-verify.
-func (r OutboxAuthRef) unbound() bool {
-	return r.Binding.Origin == "" && r.AuthFingerprint == ""
-}
-
 // BatchWatermark records the exact source-consumption checkpoint committed by
 // one encoded batch inside an OutboxStage. When partial batch ACK occurs and
 // remaining batches are discarded on revocation/binding-change, the durable

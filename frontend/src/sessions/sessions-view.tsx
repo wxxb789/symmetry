@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import type { HarnessKind } from "../lib/protocol.ts";
 import type {
@@ -295,7 +295,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
         restoredReaderKey = null;
         return;
       }
-      const key = readerScrollKey();
+      const key = untrack(readerScrollKey);
       if (sid === undefined || key === null || count === 0) return;
       const citedKey = cited === null ? null : `${key}#${String(cited)}`;
       // A citation is consumed only once its window is mounted, never by the previous window still on screen.

@@ -3,7 +3,7 @@ import type { EventsPage, SequencedFrame } from "./contract.ts";
 import type { HistoryDirection } from "./live-workroom.ts";
 import type { RowModel } from "./workroom-store.ts";
 import { turnKey } from "./workroom-channel.ts";
-import { createTestRoom, type SentHistory, type TestRoom, type TestRoomOptions } from "../test-support/room.ts";
+import { createNodeRoom, type NodeRoom, type SentHistory, type TestRoom, type TestRoomOptions } from "../test-support/room.ts";
 import { delta, message, messages, roomEvent, snapshot, stateUpdate, TURN, type SnapshotOptions } from "../test-support/wire.ts";
 import { fixtureEventId } from "../workroom/fixture-data.ts";
 
@@ -12,8 +12,8 @@ const STREAM = `stream:${KEY}`;
 const chunk = (chunkSeq: number, text: string) => ({ ...TURN, chunk_seq: chunkSeq, text });
 
 /** A manually served room that has applied one snapshot. */
-function joinedRoom(options: SnapshotOptions = {}, room: TestRoomOptions = {}): TestRoom {
-  const test = createTestRoom({ serve: "manual", ...room });
+function joinedRoom(options: SnapshotOptions = {}, room: TestRoomOptions = {}): NodeRoom {
+  const test = createNodeRoom({ serve: "manual", ...room });
   test.room.server.joined(snapshot({ roomSeq: 3, ...options }));
   return test;
 }
@@ -30,7 +30,7 @@ const range = (from: number, to: number): number[] => Array.from({ length: to - 
 
 describe("connection", () => {
   it("goes connecting, live, offline, and takes no frames until it rejoins", () => {
-    const test = createTestRoom({ serve: "manual" });
+    const test = createNodeRoom({ serve: "manual" });
     const { server } = test.room;
     expect(test.room.state()).toBe("connecting");
     expect(server.joined(snapshot({ roomSeq: 3 }))).toBe(true);
@@ -62,7 +62,7 @@ describe("connection", () => {
 
 describe("view", () => {
   it("tells an unloaded room from an authoritatively empty one", () => {
-    const test = createTestRoom({ serve: "manual" });
+    const test = createNodeRoom({ serve: "manual" });
     expect(test.room.view.activeRuns()).toBeUndefined();
     expect(test.room.view.pendingApprovals()).toBeUndefined();
     test.room.server.joined(snapshot());
@@ -129,6 +129,25 @@ describe("view", () => {
 
     test.room.server.joined(snapshot({ roomSeq: 9, redactionVersion: 1 }));
     expect(seqs(test)).toEqual(range(1, 9));
+  });
+});
+
+describe("page visibility", () => {
+  it("holds stream previews while the page is hidden, and shows them on return", () => {
+    const test = joinedRoom({ activeTurns: [TURN] });
+    const show = (visibility: DocumentVisibilityState): void => {
+      test.page.visibilityState = visibility;
+      test.page.dispatchEvent(new Event("visibilitychange"));
+    };
+    show("hidden");
+    test.room.server.tokenDelta(chunk(1, "while away"));
+    test.frame();
+    expect(test.room.diagnostics().hidden).toBe(true);
+    expect(test.room.view.streamText[KEY]).toBeUndefined();
+
+    show("visible");
+    test.frame();
+    expect(test.room.view.streamText[KEY]).toBe("while away");
   });
 });
 

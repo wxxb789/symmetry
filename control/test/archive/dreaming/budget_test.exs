@@ -11,27 +11,23 @@ defmodule SymmetryControl.Archive.Dreaming.BudgetTest do
     ArchiveWorld.dream_env()
     world = ArchiveWorld.new()
     ArchiveWorld.session!(world, ["x"])
+    World.freeze!()
     {:ok, claim} = Dreaming.claim(world.project_id, owner: "w")
     {:ok, world: world, claim: claim, reserved: claim.reserved_budget_microusd}
   end
 
   defp remaining(ctx), do: Dreaming.budget_remaining(ctx.world.project_id)
 
-  defp attempt!(ctx, changes) do
-    update!("dream_claim_attempts", [claim_attempt_id: ctx.claim.attempt_id], changes)
-  end
-
   test "unsettled reservations carry over midnight; settled spend counts on its finish day", ctx do
-    yesterday = DateTime.shift(DateTime.utc_now(), day: -1)
     assert remaining(ctx) == @daily - ctx.reserved
 
-    attempt!(ctx, started_at: yesterday)
+    World.advance!(86_400)
     assert remaining(ctx) == @daily - ctx.reserved
 
     Dreaming.settle_spend(ctx.claim.attempt_id, 70)
     assert remaining(ctx) == @daily - 70
 
-    attempt!(ctx, finished_at: yesterday)
+    World.advance!(86_400)
     assert remaining(ctx) == @daily
   end
 

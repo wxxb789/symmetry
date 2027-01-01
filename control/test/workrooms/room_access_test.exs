@@ -62,7 +62,8 @@ defmodule SymmetryControl.Workrooms.RoomAccessTest do
     assert SnapshotRelay.stage_candidate(world.task_id, credential, %{
              candidate_oid: Fixtures.oid(),
              file_manifest_sha256: Fixtures.sha256("m"),
-             target_instance_id: stranger.id
+             target_instance_id: stranger.id,
+             manifest: %{"entries" => [], "total_bytes" => 0}
            }) == {:error, :unauthorized}
   end
 

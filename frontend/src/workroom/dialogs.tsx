@@ -8,6 +8,7 @@ import {
   sendRelayInvite,
   type BindWorktreePayload,
 } from "../lib/portal-api.ts";
+import type { ApiError } from "../lib/api.ts";
 import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/contract.ts";
 import type { FidelityReceiptView, StageEvidence } from "../lib/switch-receipt.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
@@ -251,6 +252,9 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
+/** A 4xx settles the request, so the next attempt is a new command; anything else resends the same `client_command_id`. */
+const isFinalRejection = (error: ApiError): boolean => error.kind === "http" && error.status < 500;
+
 export function BindWorktreeDialog(props: {
   readonly taskId: string | null;
   readonly driverRevision: number | null;
@@ -324,7 +328,7 @@ export function BindWorktreeDialog(props: {
       setStatus(`Bound ${label} on ${instance.hostname}${res.data.replayed ? " (replayed)" : ""}.`);
       props.onBound?.();
     } else {
-      if (res.error.kind === "http" && res.error.status < 500) setPending(null);
+      if (isFinalRejection(res.error)) setPending(null);
       setStatus(null);
       setError(formatApiError(res.error, "Worktree Bind rejected"));
     }
@@ -475,7 +479,7 @@ export function RelayDialog(props: {
         `Invited ${res.data.invited_display_name} (event #${String(res.data.event_seq)}). Driver authority remains unchanged until they run Take Driver.`,
       );
     } else {
-      if (res.error.kind === "http" && res.error.status < 500) setInvitePendingCmdId(null);
+      if (isFinalRejection(res.error)) setInvitePendingCmdId(null);
       setInviteStatus(null);
       setInviteError(formatApiError(res.error, "Relay invitation failed"));
     }

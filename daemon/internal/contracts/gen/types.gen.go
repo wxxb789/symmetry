@@ -236,7 +236,7 @@ type GddAdmittedIntentView struct {
 	Destination                      any     `json:"destination,omitempty"`
 	HumanGrant                       any     `json:"human_grant,omitempty"`
 	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
-	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsProvider              any     `json:"isolated_vcs_provider,omitempty"`
 	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
 	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 	State                            string  `json:"state"`
@@ -270,7 +270,7 @@ type GddCreatedIntentView struct {
 	Destination                      any     `json:"destination,omitempty"`
 	HumanGrant                       any     `json:"human_grant,omitempty"`
 	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
-	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsProvider              any     `json:"isolated_vcs_provider,omitempty"`
 	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
 	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 	State                            string  `json:"state"`
@@ -346,37 +346,12 @@ type GddReconciledIntentView struct {
 	Destination                      any     `json:"destination,omitempty"`
 	HumanGrant                       any     `json:"human_grant,omitempty"`
 	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
-	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
-	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
-	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
-	State                            string  `json:"state"`
-	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
-	Outcome                          string  `json:"outcome"`
-}
-
-type GddStageIntent struct {
-	Id                               *string `json:"id,omitempty"`
-	SchemaVersion                    string  `json:"schema_version"`
-	TaskId                           string  `json:"task_id"`
-	ModeGeneration                   int64   `json:"mode_generation"`
-	Stage                            string  `json:"stage"`
-	SubjectCommitOid                 string  `json:"subject_commit_oid"`
-	ContractRev                      int64   `json:"contract_rev"`
-	CheckPolicySha256                string  `json:"check_policy_sha256"`
-	BundleRevisionId                 *string `json:"bundle_revision_id,omitempty"`
-	AdmittedInstanceId               *string `json:"admitted_instance_id,omitempty"`
-	AdmittedRunId                    *string `json:"admitted_run_id,omitempty"`
-	ActionKey                        string  `json:"action_key"`
-	Outcome                          *string `json:"outcome,omitempty"`
-	AdmissionDisposition             *string `json:"admission_disposition,omitempty"`
-	Destination                      any     `json:"destination,omitempty"`
-	HumanGrant                       any     `json:"human_grant,omitempty"`
-	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
 	IsolatedVcsProvider              any     `json:"isolated_vcs_provider,omitempty"`
 	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
 	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 	State                            string  `json:"state"`
 	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+	Outcome                          string  `json:"outcome"`
 }
 
 type GddStageIntentView struct {
@@ -395,7 +370,7 @@ type GddStageIntentView struct {
 	Destination                      any     `json:"destination,omitempty"`
 	HumanGrant                       any     `json:"human_grant,omitempty"`
 	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
-	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsProvider              any     `json:"isolated_vcs_provider,omitempty"`
 	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
 	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 	State                            string  `json:"state"`
@@ -811,25 +786,6 @@ type PostMessageRequest struct {
 type PosterAuthorizationRequest struct {
 	Provider string `json:"provider"`
 	Actor    string `json:"actor"`
-}
-
-type PrReviewAdmitReceipt struct {
-	RequestId            string  `json:"request_id"`
-	TaskId               string  `json:"task_id"`
-	ActionKey            string  `json:"action_key"`
-	SchemaVersion        string  `json:"schema_version"`
-	Provider             string  `json:"provider"`
-	Project              *string `json:"project"`
-	Organization         *string `json:"organization"`
-	Repository           string  `json:"repository"`
-	RepositoryId         *string `json:"repository_id,omitempty"`
-	PrNumber             int64   `json:"pr_number"`
-	CommitOid            string  `json:"commit_oid"`
-	ExpectedActor        *string `json:"expected_actor,omitempty"`
-	Event                *string `json:"event,omitempty"`
-	IterationId          *string `json:"iteration_id"`
-	BodyMarkdown         string  `json:"body_markdown"`
-	AdmissionDisposition string  `json:"admission_disposition"`
 }
 
 type PrReviewAdmitRequest struct {

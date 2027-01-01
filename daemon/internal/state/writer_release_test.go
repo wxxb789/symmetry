@@ -129,11 +129,9 @@ func TestNoLaunchStopAppliesOnlyToANeverLaunchedRun(t *testing.T) {
 func TestDiffEvidenceIsAppendOnlyWhileTheStoppedLockIsHeld(t *testing.T) {
 	t.Parallel()
 	store := openWithWorktree(t)
-	admission := admit(t, store, "claim-1", "run-1")
-	must(t, store.SetWriterLaunch(ctx, worktreeID, "run-1", "claim-1", true))
-	release := stopOf(admission)
+	release := stopOf(admit(t, store, "claim-1", "run-1"))
 	release.EvidencePending = true
-	must(t, store.RecordWriterStop(ctx, release))
+	statetest.StopWriter(t, store, release)
 	foreign := release
 	foreign.ClaimID = "claim-other"
 
@@ -198,10 +196,9 @@ func TestPendingReleasesRotateByLastAttempt(t *testing.T) {
 		must(t, store.RegisterWorktree(ctx, worktree(stop.worktree)))
 		admission := statetest.AdmitWriter(t, store,
 			state.AdmissionJournal{ClaimID: "claim-" + stop.worktree, WorktreeID: stop.worktree}, "run-"+stop.worktree)
-		must(t, store.SetWriterLaunch(ctx, stop.worktree, admission.RunID, admission.ClaimID, true))
 		release := stopOf(admission)
 		release.ProvenAt = stop.provenAt
-		must(t, store.RecordWriterStop(ctx, release))
+		statetest.StopWriter(t, store, release)
 	}
 	order := func() []string {
 		t.Helper()

@@ -105,7 +105,7 @@ func playCCC(args []string) {
 
 func isFakeCLI(argv0 string) bool {
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(argv0)), ".exe")
-	return name == "codex" || name == "claude"
+	return name == "codex" || name == "claude" || name == "omp"
 }
 
 func play(script []string) {

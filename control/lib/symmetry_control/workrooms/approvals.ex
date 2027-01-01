@@ -13,6 +13,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs.Run
@@ -25,7 +26,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.Occupancy
 
-  require Fence
+  require Lease
 
   @active_states Run.active_states()
 
@@ -242,7 +243,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
     approval = require_pending!(rows)
 
     if run.state not in @active_states or run.active_turn_id != approval.turn_id or
-         not Fence.lease_live?(lease.expires_at, Clock.now()) or
+         not Lease.lease_live?(lease.expires_at, Clock.now()) or
          switch_fenced?(room.task_id) do
       notifications =
         case expire_for_run!(room, run.id) do
@@ -340,7 +341,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                 a.workroom_id == type(^room.id, :binary_id) and
                   a.status == "pending" and
                   (r.state not in ^@active_states or is_nil(l.expires_at) or
-                     not Fence.live_lease_where(l.expires_at, ^now) or
+                     not Lease.live_lease_where(l.expires_at, ^now) or
                      is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
               distinct: true,
               order_by: [asc: r.id],
@@ -356,7 +357,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
             run_stale? =
               run.state not in @active_states or
-                not Fence.lease_live?(lease.expires_at, locked_now) or
+                not Lease.lease_live?(lease.expires_at, locked_now) or
                 switch_fenced?(room.task_id)
 
             stale_rows =
@@ -409,7 +410,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
         on: l.run_id == r.id,
         where:
           a.status == "pending" and
-            (r.state not in ^@active_states or is_nil(l.expires_at) or not Fence.live_lease_where(l.expires_at, ^now) or
+            (r.state not in ^@active_states or is_nil(l.expires_at) or not Lease.live_lease_where(l.expires_at, ^now) or
                is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
         distinct: true,
         order_by: [asc: a.workroom_id],

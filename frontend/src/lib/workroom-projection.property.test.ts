@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { JoinReply, SequencedFrame, TurnRef } from "./contract.ts";
 import { turnKey } from "./workroom-channel.ts";
-import { createTestRoom } from "../test-support/room.ts";
+import { createNodeRoom } from "../test-support/room.ts";
 import { delta, message, roomEvent, RUN_ID, snapshot, stateUpdate, tombstone, type RoomOptions } from "../test-support/wire.ts";
 import { fixtureEventId } from "../workroom/fixture-data.ts";
 
@@ -83,7 +83,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
 );
 
 function run(ops: readonly Op[]): void {
-  const { room, sent, frame } = createTestRoom({ serve: "manual" });
+  const { room, sent, frame } = createNodeRoom({ serve: "manual" });
   const { server, view } = room;
   let head = 0;
   let pulls = 0;

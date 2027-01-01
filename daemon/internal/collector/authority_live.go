@@ -5,29 +5,12 @@ import (
 	"strings"
 )
 
-// ManagedWorktreeProvider supplies durable Symmetry-managed launch bindings
-// (for example from state.Store's managed_launches table) without performing
-// live Git/worktree probes during lookup. Live verification is separated from
-// durable lookup so transient Git/filesystem probe failures yield
-// OutboxAuthProofMissing (retaining staged managed batches for retry) instead
-// of filtering out the durable record and treating it as revoked.
-type ManagedWorktreeProvider func(ctx context.Context) ([]ManagedWorktree, error)
-
-// ManagedWorktreeLookup looks up durable Symmetry-managed launch bindings for
-// one exact (harnessKind, nativeSessionID / ownerSessionID) pair so authority
-// checks perform a single keyed lookup instead of scanning all historical runs.
+// ManagedWorktreeLookup looks up durable Symmetry-managed launch bindings (for
+// example from state.Store's managed_launches table) for one exact
+// (harnessKind, nativeSessionID / ownerSessionID) pair, without live Git probes.
+// Live verification stays separate so a transient probe failure yields
+// OutboxAuthProofMissing instead of filtering out the record as revoked.
 type ManagedWorktreeLookup func(ctx context.Context, harnessKind, nativeSessionID, ownerSessionID string) ([]ManagedWorktree, error)
-
-// SetManagedProvider installs a dynamic managed worktree provider hook on an
-// EnrolledAuthority. Static managed entries configured at startup remain
-// authoritative; dynamic entries returned by provider are treated as durable
-// bindings and verified live once at the point of use.
-func (a *EnrolledAuthority) SetManagedProvider(provider ManagedWorktreeProvider) {
-	a.managedMu.Lock()
-	defer a.managedMu.Unlock()
-	a.managedProvider = provider
-	a.managedLookup = nil
-}
 
 // SetManagedLookup installs a keyed durable managed launch lookup hook on an
 // EnrolledAuthority, avoiding full-table scans and redundant Git probes.
@@ -35,7 +18,6 @@ func (a *EnrolledAuthority) SetManagedLookup(lookup ManagedWorktreeLookup) {
 	a.managedMu.Lock()
 	defer a.managedMu.Unlock()
 	a.managedLookup = lookup
-	a.managedProvider = nil
 }
 
 // lookupDurableManaged returns all static and dynamic durable managed worktree
@@ -55,7 +37,6 @@ func (a *EnrolledAuthority) lookupDurableManaged(
 	}
 	a.managedMu.RLock()
 	lookup := a.managedLookup
-	provider := a.managedProvider
 	staticManaged := a.managed
 	a.managedMu.RUnlock()
 
@@ -98,8 +79,6 @@ func (a *EnrolledAuthority) lookupDurableManaged(
 	var err error
 	if lookup != nil {
 		dynamic, err = lookup(ctx, harnessKind, nativeSessionID, sessionOwner)
-	} else if provider != nil {
-		dynamic, err = provider(ctx)
 	}
 	if err != nil {
 		return nil, err

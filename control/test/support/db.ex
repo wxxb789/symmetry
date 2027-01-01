@@ -51,8 +51,19 @@ defmodule SymmetryControl.Db do
     load(row[:id], types[:id])
   end
 
-  @doc "Deletes every committed row except the schema version, its identity and the seeded team."
+  @doc """
+  Deletes every committed row except the schema version, its identity and the seeded team.
+
+  Refuses a database whose name does not end in `_test` (plus an optional
+  `MIX_TEST_PARTITION` number). The role must be a superuser.
+  """
   def reset! do
+    database = Repo.config()[:database]
+
+    if !(database =~ ~r/_test\d*\z/) do
+      raise "refusing to wipe #{inspect(database)}: the test database name must end in _test"
+    end
+
     %{rows: tables} =
       Repo.query!(
         "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('schema_migrations', 'schema_identity', 'teams')"

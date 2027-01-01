@@ -48,3 +48,21 @@ func TestResponsesAreValidatedStrictly(t *testing.T) {
 		}
 	}
 }
+
+// Control replays create for an intent that has already settled, receipt included.
+func TestSettledIntentReplayDecodesWithItsReceipt(t *testing.T) {
+	t.Parallel()
+	body := `{"id":"` + runID + `","schema_version":"symmetry.v2.gdd_stage_intent","task_id":"` + runID + `",` +
+		`"mode_generation":1,"stage":"publish","subject_commit_oid":"` + strings.Repeat("a", 40) + `",` +
+		`"contract_rev":1,"check_policy_sha256":"` + strings.Repeat("b", 64) + `","bundle_revision_id":"` + runID + `",` +
+		`"action_key":"gdd:stage:publish:1","state":"succeeded","outcome":"replayed",` +
+		`"remote_receipt":{"provider":"github","pr_number":7}}`
+	intent, err := replying(t, 200, body).CreateGddIntent(ctx, "instance-token", control.CreateGddIntentRequest{
+		TaskID: runID, ModeGeneration: 1, Stage: "review", SubjectCommitOID: strings.Repeat("a", 40),
+		ContractRev: 1, CheckPolicySHA256: strings.Repeat("b", 64), BundleRevisionID: &[]string{runID}[0],
+	})
+	must(t, err)
+	if intent.State != "succeeded" || intent.RemoteReceipt["provider"] != "github" {
+		t.Fatalf("intent = %+v", intent)
+	}
+}

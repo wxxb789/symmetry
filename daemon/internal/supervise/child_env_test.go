@@ -17,6 +17,8 @@ func TestBuildEnv(t *testing.T) {
 		"GIT_ASKPASS=e", "SSH_ASKPASS=f",
 		"SYMMETRY_GDD_GITHUB_TOKEN=g", "SYMMETRY_GDD_AZURE_TOKEN=h",
 		"GH_ENTERPRISE_TOKEN=i", "GITHUB_ENTERPRISE_TOKEN=j",
+		"SYMMETRY_GDD_ISOLATED_TOKEN_FILE=k", "SYMMETRY_GDD_ISOLATED_GIT_CONFIG=l",
+		"SYMMETRY_GDD_ISOLATED_CREDENTIAL_HELPER=m",
 	}
 	tests := []struct {
 		name   string
@@ -36,8 +38,8 @@ func TestBuildEnv(t *testing.T) {
 			want:   []string{"GH_TOKEN=a", "GIT_ASKPASS=e"},
 		},
 		{
-			name:   "a publication command never sees the daemon's custody tokens",
-			base:   []string{"GH_TOKEN=a", "SYMMETRY_GDD_GITHUB_TOKEN=g", "symmetry_gdd_azure_token=h"},
+			name:   "a publication command never sees the daemon's custody variables",
+			base:   []string{"GH_TOKEN=a", "SYMMETRY_GDD_GITHUB_TOKEN=g", "symmetry_gdd_azure_token=h", "Symmetry_Gdd_Isolated_Token_File=k"},
 			policy: supervise.EnvPolicy{PreserveAmbientVCS: true},
 			want:   []string{"GH_TOKEN=a"},
 		},

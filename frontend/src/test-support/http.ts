@@ -1,4 +1,4 @@
-/** A route-table `fetch` stub. `setup.ts` restores the real `fetch` after each test. */
+/** A route-table `fetch` stub. Vitest restores the real `fetch` before the next test. */
 import { vi } from "vitest";
 
 export interface HttpCall {

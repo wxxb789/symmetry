@@ -19,7 +19,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayTest do
         candidate_oid: Fixtures.oid(),
         file_manifest_sha256: Fixtures.sha256("manifest"),
         target_instance_id: target.id,
-        manifest: %{"files" => ["lib/a.ex"]}
+        manifest: %{
+          "entries" => [%{"path" => "lib/a.ex", "mode" => "100644", "blob_oid" => Fixtures.oid(), "size" => 1}],
+          "total_bytes" => 1
+        }
       }
     }
   end
@@ -94,7 +97,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayTest do
     for {attrs, expected} <- [
           {%{candidate_oid: "abc"}, :invalid_candidate_oid},
           {%{file_manifest_sha256: "abc"}, :invalid_manifest_digest},
-          {%{target_instance_id: "nope"}, :invalid_target_instance}
+          {%{target_instance_id: "nope"}, :invalid_target_instance},
+          {%{manifest: nil}, :invalid_request}
         ] do
       assert stage(ctx, attrs) == {:error, expected}
     end

@@ -150,8 +150,8 @@ func (engine *Engine) Stage(revision BundleRevision) (StagedBundle, error) {
 func copyTree(source *os.Root, sourceBase string, destination *os.Root, destinationBase string) error {
 	return walkTree(source, sourceBase, func(name string, info fs.FileInfo) error {
 		target := path.Join(destinationBase, name)
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: source tree contains symlink %s", ErrBundleIntegrity, name)
+		if specialEntry(info) {
+			return fmt.Errorf("%w: source tree contains special file or link %s", ErrBundleIntegrity, name)
 		}
 		if info.IsDir() {
 			return destination.Mkdir(target, 0o700)

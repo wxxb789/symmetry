@@ -12,7 +12,7 @@ candidate, name what duplication it removes or invariant it protects.
 Try a concrete deletion or direct-library alternative when the candidate lacks
 that justification. Compare clarity, state ownership, error handling and changed
 behavior; line count alone does not decide. Preserve transaction boundaries,
-resource cleanup, compatibility and domain-specific validation.
+resource cleanup and domain-specific validation.
 
 Keep the simpler version if affected checks and requirements still hold. Otherwise
 restore the necessary abstraction and record the specific responsibility it owns.

@@ -65,6 +65,12 @@ defmodule SymmetryControlWeb.GddHttpTest do
     again = daemon |> json_post(path, body) |> json_response(200)
     assert {admitted["admission_disposition"], again["admission_disposition"]} == {"fresh", "replay_readback_only"}
     assert :ok = Contracts.validate("gdd-admitted-intent-view", admitted)
+
+    # A replay of a settled intent carries the stored receipt.
+    update!("gdd_stage_intents", [id: created["id"]], state: "succeeded", remote_receipt: %{"outcome" => "passed"})
+    settled = daemon |> json_post("/api/v2/gdd/intents", create) |> json_response(200)
+    assert %{"state" => "succeeded", "remote_receipt" => %{"outcome" => "passed"}} = settled
+    assert :ok = Contracts.validate("gdd-created-intent-view", settled)
   end
 
   test "an instance that neither hosts the Task nor runs it cannot create an intent", %{world: world} do

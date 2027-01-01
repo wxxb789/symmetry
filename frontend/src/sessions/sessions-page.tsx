@@ -348,7 +348,7 @@ export default function SessionsPage(): JSX.Element {
       window.clearTimeout(searchDebounceTimer);
       const delay = typeof q === "string" && q.trim() !== "" ? 220 : 0;
       if (delay === 0) {
-        loadArchiveSearch();
+        untrack(loadArchiveSearch);
       } else {
         searchDebounceTimer = window.setTimeout(() => loadArchiveSearch(), delay);
       }
@@ -366,7 +366,7 @@ export default function SessionsPage(): JSX.Element {
     () => [urlSessionId(), urlIncarnation(), urlTurnSeq()] as const,
     ([sid, inc, turn]) => {
       if (sid !== null) {
-        loadTurns(sid, inc, turn);
+        untrack(() => loadTurns(sid, inc, turn));
       } else {
         transcriptReads.cancel();
         setLoadingTurns(false);

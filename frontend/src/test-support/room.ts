@@ -2,10 +2,10 @@
  * Drives a `LiveWorkroom` over the production fixture adapter with every outbound call recorded and
  * stream flushes run by hand.
  *
- * Node tests resolve Solid's server build, so `room.view` accessors are current as soon as an input
- * returns; in browser tests call `flush()` from `solid-js` first.
+ * Solid batches writes: browser tests call `flush()` from `solid-js` before reading `room.view`, and
+ * node tests use `createNodeRoom`, whose reads flush.
  */
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { onTestFinished } from "vitest";
 import type { ApiResult } from "../lib/api.ts";
 import type { EventsPage } from "../lib/contract.ts";
@@ -14,6 +14,7 @@ import type { PushReply } from "../lib/room-commands.ts";
 import type { ChannelHost, CommandKind } from "../lib/workroom-channel.ts";
 import type { FrameScheduler } from "../lib/workroom-store.ts";
 import { createFixtureRoom, type FixtureRoom, type FixtureRoomOptions } from "../workroom/fixture-room.ts";
+import { stubDocument } from "./browser-globals.ts";
 
 export interface SentJoin {
   readonly afterSeq: number;
@@ -140,6 +141,39 @@ export function createTestRoom(options: TestRoomOptions = {}): TestRoom {
     return created;
   });
   return { room, sent, frame: frames.frame };
+}
+
+/** Every property access applies the pending writes first. */
+const flushedReads = <T extends object>(target: T): T =>
+  new Proxy(target, {
+    get: (object, property) => {
+      const value: unknown = Reflect.get(object, property);
+      if (typeof value !== "function") {
+        flush();
+        return value;
+      }
+      return (...args: unknown[]): unknown => {
+        flush();
+        return Reflect.apply(value, object, args) as unknown;
+      };
+    },
+  });
+
+export interface NodeRoom extends TestRoom {
+  readonly page: ReturnType<typeof stubDocument>;
+}
+
+/** `createTestRoom` for node tests: over a stubbed `page`, with `view`, `commands` and `state` reads current. */
+export function createNodeRoom(options: TestRoomOptions = {}): NodeRoom {
+  const page = stubDocument();
+  const { room, ...rest } = createTestRoom(options);
+  // The view starts listening to the page once its owner settles.
+  flush();
+  const state = (): ReturnType<FixtureRoom["state"]> => {
+    flush();
+    return room.state();
+  };
+  return { ...rest, page, room: { ...room, view: flushedReads(room.view), commands: flushedReads(room.commands), state } };
 }
 
 /** For tests of the `WorkroomChannel` reducer itself: records the joins and snapshot pulls it asks for. */

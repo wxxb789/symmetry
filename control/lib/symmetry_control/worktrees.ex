@@ -12,6 +12,7 @@ defmodule SymmetryControl.Worktrees do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -532,5 +533,5 @@ defmodule SymmetryControl.Worktrees do
   defp dump_uuid(value), do: UUID.dump_or_nil(value)
 
   defp uuid_text(value), do: UUID.string(value)
-  defp now, do: DateTime.utc_now()
+  defp now, do: Clock.now()
 end

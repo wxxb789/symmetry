@@ -2,11 +2,8 @@
  * The source of how the shared fixture corpus is classified: the directory layout
  * `fixtures/raw/{valid,invalid}` and `fixtures/schema/<schema>/{valid,invalid}`, plus the file-name
  * prefix that names a raw fixture's rejection class. `generate.ts` writes the result to
- * `generated/corpus-manifest.json`, which the Bun and Elixir runtimes read.
- *
- * The Go corpus test (`daemon/internal/contracts`) is meant to read the manifest as well. Until it
- * does, it walks the fixtures and keeps its own copy of the prefix rule, so this is not yet the only
- * statement; `contracts.parity-go` only requires Go's keys and verdicts to equal Bun's.
+ * `generated/corpus-manifest.json`, which the Bun, Elixir and Go runtimes read, so no runtime
+ * restates this classification.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -49,8 +46,8 @@ export const buildCorpusManifest = (contractsDir: string, schemaNames: ReadonlyS
 
   const raw = bucketFiles(path.join(fixtures, "raw")).map(({ bucket, name }): CorpusEntry => {
     const key = `raw/${bucket}/${name}`;
-    const code = bucket === "valid" ? null : rawRejectionCode(name);
-    return { key, path: `fixtures/${key}`, kind: "raw", schema: null, verdict: code ?? "ok", code };
+    const verdict = bucket === "valid" ? "ok" : rawRejectionCode(name);
+    return { key, path: `fixtures/${key}`, kind: "raw", schema: null, verdict };
   });
 
   const schema = names(path.join(fixtures, "schema")).flatMap((schemaName) => {
@@ -58,7 +55,7 @@ export const buildCorpusManifest = (contractsDir: string, schemaNames: ReadonlyS
     return bucketFiles(path.join(fixtures, "schema", schemaName)).map(({ bucket, name }): CorpusEntry => {
       const key = `schema/${schemaName}/${bucket}/${name}`;
       const verdict = bucket === "valid" ? "accepted" : "rejected";
-      return { key, path: `fixtures/${key}`, kind: "schema", schema: schemaName, verdict, code: null };
+      return { key, path: `fixtures/${key}`, kind: "schema", schema: schemaName, verdict };
     });
   });
 

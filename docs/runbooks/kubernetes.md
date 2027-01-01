@@ -79,9 +79,12 @@ Probes:
 
 - `livenessProbe` → `GET /healthz/live` on the `http` port: the VM answers, independent of
   PostgreSQL.
-- `readinessProbe` → `GET /healthz/ready`: issues `SELECT 1` against PostgreSQL 18 with a
-  2s timeout. It fails closed with `503 {"status":"unavailable",...}` when the database is
-  unreachable, so the pod leaves the Service endpoints.
+- `readinessProbe` → `GET /healthz/ready`: reads the schema fingerprint in
+  `schema_identity` from PostgreSQL 18 with a 2s timeout. It fails closed with
+  `503 {"status":"unavailable",...}` when the database is unreachable, not yet migrated, or
+  built from another schema baseline, so the pod leaves the Service endpoints. The last two
+  log `the database schema does not match this release`. The migration Job refuses a
+  database from another baseline with the same message: drop and re-create it.
 - `GET /healthz` returns `{"status":"ok","version":"..."}` for Compose and monitors.
 
 Run the migration separately as a break-glass step:

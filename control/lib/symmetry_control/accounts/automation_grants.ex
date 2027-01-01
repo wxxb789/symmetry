@@ -9,6 +9,7 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
 
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.User
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
 
   @providers ["github", "azure_devops"]
@@ -31,7 +32,7 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
             dedicated_poster: true,
             poster_provider: provider,
             poster_actor: String.trim(actor),
-            last_heartbeat_at: instance.last_heartbeat_at || DateTime.utc_now()
+            last_heartbeat_at: instance.last_heartbeat_at || Clock.now()
           }
         else
           %{dedicated_poster: false, poster_provider: nil, poster_actor: nil}

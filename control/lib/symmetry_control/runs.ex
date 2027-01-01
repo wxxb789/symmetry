@@ -27,6 +27,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
@@ -139,7 +140,7 @@ defmodule SymmetryControl.Runs do
           not is_nil(fence.run.terminal_transition_id) ->
             Repo.rollback(:terminal_already_settled)
 
-          not Fence.lease_live?(fence.lease.expires_at, now) ->
+          not Lease.lease_live?(fence.lease.expires_at, now) ->
             # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
             # durably even when zero Phoenix Channels are open.
             approval_events = Approvals.expire_for_run!(fence.room, fence.run.id)

@@ -51,7 +51,7 @@ func TestRuntimeCommandRefusesASymlinkedStateDirectory(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", filepath.Join(link, "state.db")}, io.Discard, io.Discard)
+	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", filepath.Join(link, "state.db")}, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "is a symlink") || strings.Contains(err.Error(), "not running") {
 		t.Fatalf("err = %v, want the symlink refusal", err)
 	}
@@ -67,7 +67,7 @@ func TestEveryEntryPointRefusesAPlantedRuntimeLink(t *testing.T) {
 	statePath := filepath.Join(dir, "state.db")
 	for name, run := range map[string]func() error{
 		"client": func() error {
-			return runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, io.Discard, io.Discard)
+			return runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, nil, io.Discard, io.Discard)
 		},
 		"status": func() error { return runStatus(testContext(t), []string{"--state", statePath}, io.Discard) },
 		"serve":  func() error { return runServe(testContext(t), []string{"--state", statePath}, io.Discard) },

@@ -51,4 +51,13 @@ defmodule SymmetryControl.Archive.RetentionTest do
     assert {:ok, _} =
              ArchiveWorld.commit(claim, ArchiveWorld.proposal(claim, "second", "new evidence"))
   end
+
+  test "the default cutoff follows the control clock", %{world: world} do
+    ArchiveWorld.session!(world, [aged(1, "not yet old", 29)])
+    member = ArchiveWorld.member(world)
+    assert {:ok, %{"deleted_turns" => 0}} = Retention.run(member, %{"days" => 30})
+
+    World.advance!(2 * 86_400)
+    assert {:ok, %{"deleted_turns" => 1}} = Retention.run(member, %{"days" => 30})
+  end
 end

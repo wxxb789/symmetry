@@ -87,6 +87,34 @@ func RegisterWorktree(t testing.TB, store *state.Store, dir string) worktreeid.I
 	return identity
 }
 
+// RegisterSyntheticWorktree registers a worktree whose physical identity derives
+// from its id, for tests that need a registry row but no Git repository.
+func RegisterSyntheticWorktree(t testing.TB, store *state.Store, id, toplevel string) {
+	t.Helper()
+	if err := store.RegisterWorktree(context.Background(), state.Worktree{
+		WorktreeID:   id,
+		Toplevel:     toplevel,
+		GitDir:       toplevel,
+		GitDirFSID:   "git-dir:" + id,
+		ToplevelFSID: "toplevel:" + id,
+	}); err != nil {
+		t.Fatalf("register worktree: %v", err)
+	}
+}
+
+// StopWriter takes an admitted writer through launch to the journaled Stop Proof
+// release.
+func StopWriter(t testing.TB, store *state.Store, release state.WorktreeRelease) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.SetWriterLaunch(ctx, release.WorktreeID, release.OwnerRunID, release.ClaimID, true); err != nil {
+		t.Fatalf("set writer launch: %v", err)
+	}
+	if err := store.RecordWriterStop(ctx, release); err != nil {
+		t.Fatalf("record writer stop: %v", err)
+	}
+}
+
 // AdmitWriter leaves the durable state of a successful writer admission of
 // runID: the journal is reserved and bound, and journal.WorktreeID (which must
 // be registered) holds the Writer Lock. Empty ClaimID, WorkroomID, Selection and

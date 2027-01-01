@@ -30,7 +30,7 @@ model VcsCustodyAttestationRequest {
 @jsonSchema
 model CreateTaskRequest {
   @minLength(1)
-  @maxLength(512)
+  @maxLength(240)
   title: string;
   @minLength(1)
   @maxLength(64)

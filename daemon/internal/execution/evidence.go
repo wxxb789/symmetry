@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -127,13 +127,15 @@ func (e *Engine) reconcileEvidence(ctx context.Context, rel *state.WorktreeRelea
 				snap = verifiedSnapshot(ctx, wtPath, fresh.WorktreeID)
 			}
 			if err := e.Control.UpdateDiffProjection(ctx, e.Token, taskID, cached); err != nil {
-				var rejection *control.APIError
-				// Once Stop has been acknowledged, ownership_lost is definitive:
-				// this immutable evidence may not overwrite a newer writer's diff.
-				if fresh.AcknowledgedAt.IsZero() || !errors.As(err, &rejection) ||
-					rejection.Status != http.StatusConflict || rejection.Code != "ownership_lost" {
+				// Once Stop has been acknowledged, a definitive refusal of this
+				// immutable body is final: resending cannot change the answer.
+				// ownership_lost, for one, means a newer writer owns the diff.
+				if fresh.AcknowledgedAt.IsZero() ||
+					!(control.IsPermanentRejection(err) || control.IsRequestValidationFailure(err)) {
 					return snap, err
 				}
+				slog.Warn("Diff evidence refused for good; retiring it", "run_id", fresh.OwnerRunID,
+					"task_id", taskID, "worktree_id", fresh.WorktreeID, "error", err)
 			}
 			return snap, e.Store.MarkWorktreeReleaseEvidenceReady(ctx, *fresh)
 		}

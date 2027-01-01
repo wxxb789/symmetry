@@ -45,6 +45,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not match?({:ok, _}, UUID.cast(target_instance_id)) ->
         {:error, :invalid_target_instance}
 
+      not is_map(manifest) ->
+        {:error, :invalid_request}
+
       true ->
         Repo.transaction(fn ->
           {task, room} = Command.lock_task_and_room_by_task!(task_id)

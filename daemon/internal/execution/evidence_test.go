@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contractfake"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
@@ -15,6 +16,8 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit/childproc"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/controltest"
 )
 
@@ -151,5 +154,109 @@ func TestReplayingCapturedEvidenceStillSnapshotsForTheClaimHolder(t *testing.T) 
 	snap, err := execution.ReconcileEvidence(f.engine, ctx, &stop)
 	if err != nil || snap.HEAD == "" {
 		t.Fatalf("snapshot = %+v, error = %v", snap, err)
+	}
+}
+
+// Once the stop is acknowledged no newer attempt can change Control's answer,
+// so a body it refuses for good must leave the replay queue.
+func TestReplayRetiresEvidenceControlRefusesForGoodAfterTheStop(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		body    string
+		replies []controltest.Reply
+		sent    int
+	}{
+		"definitive refusal": {replies: []controltest.Reply{
+			controltest.Error(503, gen.ErrorEnrollmentRateLimited), controltest.Error(409, gen.ErrorHostInstanceMismatch),
+		}, sent: 2},
+		"body the request schema refuses": {body: `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newCheckout(t)
+			ctx := context.Background()
+			stop := f.stoppedWriter(func(r *state.WorktreeRelease) { r.EvidencePending = true })
+			if test.body != "" {
+				if err := f.store.JournalWorktreeEvidence(ctx, stop, []byte(test.body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.script(diffCall, test.replies...)
+			// Before the stop is acknowledged the refusal keeps the evidence owed.
+			if n, err := f.engine.ReplayReleases(ctx, nil, 0); n != 1 || err == nil || !f.release().EvidencePending {
+				t.Fatalf("first replay = %d, %v", n, err)
+			}
+			if _, err := f.engine.ReplayReleases(ctx, nil, 0); err != nil {
+				t.Fatalf("second replay = %v", err)
+			}
+			if f.release().EvidencePending || len(f.requests(diffCall)) != test.sent {
+				t.Fatalf("release = %+v, diff requests = %d", f.release(), len(f.requests(diffCall)))
+			}
+		})
+	}
+}
+
+// Only a definitive refusal retires owed evidence: a transient or lost reply
+// after the stop is acknowledged keeps it owed until Control accepts it.
+func TestReplayKeepsEvidenceOwedThroughTransientFailuresAfterTheStop(t *testing.T) {
+	t.Parallel()
+	for name, transient := range map[string]controltest.Reply{
+		"server error": controltest.Error(500, gen.ErrorEnrollmentRateLimited),
+		"rate limited": controltest.Error(503, gen.ErrorEnrollmentRateLimited),
+		"lost reply":   controltest.Drop(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newCheckout(t)
+			ctx := context.Background()
+			stop := f.stoppedWriter(func(r *state.WorktreeRelease) { r.EvidencePending = true })
+			// The stop is acknowledged by the first replay; later Diff calls succeed.
+			f.script(diffCall, controltest.Error(503, gen.ErrorEnrollmentRateLimited), transient)
+			for replay := 1; replay <= 2; replay++ {
+				_, _ = f.engine.ReplayReleases(ctx, nil, 0)
+				if !f.release().EvidencePending {
+					t.Fatalf("replay %d retired the evidence after a transient failure", replay)
+				}
+			}
+			if _, err := f.engine.ReplayReleases(ctx, nil, 0); err != nil || f.release().EvidencePending {
+				t.Fatalf("third replay = %v, release = %+v; want the accepted evidence retired", err, f.release())
+			}
+			if got := len(f.requests(diffCall)); got != 3 {
+				t.Fatalf("diff requests = %d, want 3 (refused, transient, accepted)", got)
+			}
+			_ = stop
+		})
+	}
+}
+
+// deadlineControl records how long the Diff publish was given.
+type deadlineControl struct {
+	execution.Control
+	deadline *time.Time
+}
+
+func (c deadlineControl) UpdateDiffProjection(ctx context.Context, token, taskID string, body []byte) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		*c.deadline = deadline
+	}
+	return c.Control.UpdateDiffProjection(ctx, token, taskID, body)
+}
+
+// Capture runs many Git processes, which outlast the stop grace on a loaded host.
+// The budget is measured from before the run, so a slow capture cannot fail it.
+func TestPostStopCaptureIsNotBoundByTheStopGrace(t *testing.T) {
+	t.Parallel()
+	f := newCheckout(t)
+	var deadline time.Time
+	f.engine.Control = deadlineControl{f.engine.Control, &deadline}
+	run := f.admit()
+
+	before := time.Now()
+	exit, err := run.Supervise(context.Background(), child(t, childproc.Script{}))
+	if err != nil || exit.EvidenceErr != nil {
+		t.Fatalf("supervise = %v, evidence = %v", err, exit.EvidenceErr)
+	}
+	if budget := deadline.Sub(before); budget <= supervise.DefaultStopGrace {
+		t.Fatalf("capture budget %s from the run's start, want more than the stop grace %s", budget, supervise.DefaultStopGrace)
 	}
 }

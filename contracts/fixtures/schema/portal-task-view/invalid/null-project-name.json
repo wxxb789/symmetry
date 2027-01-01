@@ -1,0 +1,31 @@
+{
+  "allowed_actions": {
+    "can_cancel": false,
+    "can_switch_agent": false,
+    "can_takeover": false,
+    "can_update_state": false,
+    "disabled_reason": "task_archived",
+    "is_driver": false
+  },
+  "default_agent_profile": "a",
+  "driver_name": null,
+  "driver_revision": 1,
+  "driver_user_id": null,
+  "execution_mode": "interactive",
+  "host_instance_id": null,
+  "id": "00000000-0000-7000-8000-000000000000",
+  "inserted_at": null,
+  "lock_version": 1,
+  "mode_generation": 1,
+  "number": 0,
+  "project_id": "00000000-0000-7000-8000-000000000000",
+  "project_name": null,
+  "project_slug": "a",
+  "reference": "a",
+  "room_seq": 0,
+  "state": "open",
+  "state_version": 1,
+  "title": "",
+  "updated_at": "2026-12-26T00:00:00Z",
+  "workroom_id": null
+}

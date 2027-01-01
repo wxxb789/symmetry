@@ -6,9 +6,44 @@ namespace Symmetry.Protocol;
 
 // ---------------------------------------------------------------- GDD
 
+model GddStageIntentDestinationValue {
+  provider?: "github" | "azure_devops";
+  @maxLength(256)
+  repository?: (string | null);
+  @maxLength(256)
+  organization?: (string | null);
+  @maxLength(256)
+  "project"?: (string | null);
+  @maxLength(256)
+  repository_id?: (string | null);
+  @maxLength(255)
+  source_branch?: (string | null);
+  @maxLength(255)
+  target_branch?: (string | null);
+  @maxLength(256)
+  expected_author?: (string | null);
+}
+
+model GddStageIntentHumanGrantValue {
+  grant_id: Uuid;
+  task_id: Uuid;
+  @pattern("^[A-Za-z0-9:_-]{8,256}$")
+  action_key: string;
+  provider: "github" | "azure_devops";
+  @minLength(1)
+  @maxLength(256)
+  destination_repo: string;
+  @minLength(1)
+  @maxLength(255)
+  target_branch: string;
+  @minLength(1)
+  @maxLength(256)
+  granted_by: string;
+}
+
 @jsonSchema
 model GddStageIntentView {
-  id: string;
+  id: Uuid;
   schema_version: "symmetry.v2.gdd_stage_intent";
   task_id: Uuid;
   @minValue(1)
@@ -19,27 +54,22 @@ model GddStageIntentView {
   @minValue(1)
   @maxValue(2147483647)
   contract_rev: int64;
-  @pattern("^[0-9a-f]{64}$")
-  check_policy_sha256: string;
+  check_policy_sha256: Sha256Hex;
   bundle_revision_id: Uuid;
   admitted_instance_id?: (Uuid | null);
   admitted_run_id?: (Uuid | null);
-  @minLength(1)
-  @maxLength(256)
+  @pattern("^[A-Za-z0-9:_-]{8,256}$")
   action_key: string;
-  destination?: Record<unknown> | null;
-  human_grant?: Record<unknown> | null;
+  destination?: (GddStageIntentDestinationValue | null);
+  human_grant?: (GddStageIntentHumanGrantValue | null);
   isolated_vcs_custody_verified?: boolean;
-  @maxLength(64)
-  isolated_vcs_provider?: (string | null);
-  @maxLength(256)
+  isolated_vcs_provider?: "github" | "azure_devops" | null;
+  @maxLength(255)
   isolated_vcs_principal?: (string | null);
-  @pattern("^([0-9a-f]{64}|)$")
-  isolated_vcs_credential_fingerprint?: (string | null);
-  @minLength(1)
-  @maxLength(64)
-  state: string;
-  remote_receipt?: Record<unknown> | null;
+  isolated_vcs_credential_fingerprint?: (Sha256Hex | null);
+  state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
+  @maxProperties(64)
+  remote_receipt?: (Record<unknown> | null);
 }
 
 @jsonSchema
@@ -154,34 +184,4 @@ model PrReviewPendingRequest {
 model PrReviewPendingView {
   @maxItems(200)
   requests: PrReviewPendingRequest[];
-}
-
-@jsonSchema
-model PrReviewAdmitReceipt {
-  request_id: Uuid;
-  task_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  action_key: string;
-  schema_version: string;
-  provider: string;
-  @maxLength(256)
-  project: (string | null);
-  @maxLength(256)
-  organization: (string | null);
-  @maxLength(256)
-  repository: string;
-  repository_id?: (string | null);
-  @minValue(0)
-  @maxValue(2147483647)
-  pr_number: int64;
-  commit_oid: LooseGitOid;
-  @maxLength(512)
-  expected_actor?: (string | null);
-  @maxLength(64)
-  event?: (string | null);
-  @maxLength(256)
-  iteration_id: (string | null);
-  body_markdown: string;
-  admission_disposition: "fresh" | "replay_readback_only";
 }

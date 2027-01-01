@@ -74,7 +74,7 @@ func DeriveWorktreeID(gitDirFSID, toplevelFSID string) string {
 // filesystem identity of both the worktree top level and its git dir. It never
 // falls back to hashing path strings: an unstatable or synthetic filesystem
 // fails closed.
-func Resolve(ctx context.Context, dir string) (Identity, error) {
+func Resolve(ctx context.Context, dir string) (_ Identity, err error) {
 	if ctx == nil {
 		return Identity{}, fmt.Errorf("%w: nil context", ErrInvalidArgument)
 	}
@@ -92,6 +92,7 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 	if !info.IsDir() {
 		return Identity{}, fmt.Errorf("%w: %s is not a directory", ErrNotRepository, absolute)
 	}
+	defer reportDone(ctx, &err)
 	discovered, err := discover(ctx, absolute)
 	if err != nil {
 		return Identity{}, err
@@ -134,10 +135,19 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 	}, nil
 }
 
+// reportDone keeps the context error visible when it killed a Git child: exec
+// reports the child's exit status instead.
+func reportDone(ctx context.Context, err *error) {
+	if *err != nil && ctx != nil && ctx.Err() != nil && !errors.Is(*err, ctx.Err()) {
+		*err = errors.Join(ctx.Err(), *err)
+	}
+}
+
 // ReadOnlyGitStatus returns porcelain status with GIT_OPTIONAL_LOCKS=0,
 // non-recursive submodule handling (--ignore-submodules=all), and conversion
 // filters disabled directly on the git command invocation.
-func ReadOnlyGitStatus(ctx context.Context, dir string) ([]byte, error) {
+func ReadOnlyGitStatus(ctx context.Context, dir string) (_ []byte, err error) {
+	defer reportDone(ctx, &err)
 	if err := rejectExecutableGitFilters(ctx, dir); err != nil {
 		return nil, err
 	}
@@ -147,7 +157,8 @@ func ReadOnlyGitStatus(ctx context.Context, dir string) ([]byte, error) {
 // ReadOnlyGitDiff returns the unstaged diff with external diff, textconv,
 // submodule dirty inspection (--ignore-submodules=all), and worktree
 // clean/smudge/process filters refused and disabled directly on the command.
-func ReadOnlyGitDiff(ctx context.Context, dir string) ([]byte, error) {
+func ReadOnlyGitDiff(ctx context.Context, dir string) (_ []byte, err error) {
+	defer reportDone(ctx, &err)
 	if err := rejectExecutableGitFilters(ctx, dir); err != nil {
 		return nil, err
 	}

@@ -23,6 +23,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.MemoryRevisionInput
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
 
   @default_lease_seconds 120
@@ -56,7 +57,7 @@ defmodule SymmetryControl.Archive.Dreaming do
       claim_row =
         cond do
           claim_row == nil -> create_claim!(project_id, owner)
-          DateTime.after?(claim_row.lease_expires_at, now()) -> Repo.rollback(:claim_held)
+          DateTime.after?(claim_row.lease_expires_at, Clock.now()) -> Repo.rollback(:claim_held)
           claim_row.retry_count >= 2 -> reopen_exhausted!(claim_row, owner)
           true -> takeover!(claim_row, owner)
         end
@@ -126,7 +127,7 @@ defmodule SymmetryControl.Archive.Dreaming do
           actual_spend_microusd: 0,
           input_bytes: input_bytes,
           dispatch_state: "claimed",
-          started_at: now()
+          started_at: Clock.now()
         }
       ])
 
@@ -196,7 +197,7 @@ defmodule SymmetryControl.Archive.Dreaming do
               claim_row.claim_attempt_id != attempt_id ->
             Repo.rollback(:stale_claim)
 
-          DateTime.after?(now(), claim_row.lease_expires_at) ->
+          DateTime.after?(Clock.now(), claim_row.lease_expires_at) ->
             Repo.rollback(:stale_claim)
 
           true ->
@@ -333,7 +334,7 @@ defmodule SymmetryControl.Archive.Dreaming do
                   from(a in DreamClaimAttempt,
                     where: a.claim_attempt_id == ^attempt_id and a.dispatch_state == "claimed"
                   ),
-                  set: [dispatch_state: "dispatching", dispatched_at: now()]
+                  set: [dispatch_state: "dispatching", dispatched_at: Clock.now()]
                 )
 
                 fresh_prompt
@@ -381,7 +382,7 @@ defmodule SymmetryControl.Archive.Dreaming do
           %{claim_id: claim_id, claim_attempt_id: attempt_id}
         )
 
-        current_time = now()
+        current_time = Clock.now()
 
         cond do
           is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
@@ -465,7 +466,7 @@ defmodule SymmetryControl.Archive.Dreaming do
               true ->
                 # Re-verify lease expiry right at the atomic transition while
                 # holding FOR UPDATE on both `dream_batch_claims` and `dream_claim_attempts`.
-                admit_time = now()
+                admit_time = Clock.now()
 
                 if DateTime.after?(admit_time, claim_row.lease_expires_at) do
                   Repo.rollback(:stale_claim)
@@ -514,7 +515,7 @@ defmodule SymmetryControl.Archive.Dreaming do
 
     Repo.update_all(
       from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
-      set: [actual_spend_microusd: clamped, dispatch_state: "completed", finished_at: now()]
+      set: [actual_spend_microusd: clamped, dispatch_state: "completed", finished_at: Clock.now()]
     )
 
     :ok
@@ -539,7 +540,7 @@ defmodule SymmetryControl.Archive.Dreaming do
       else
         Repo.update_all(
           from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id and is_nil(a.finished_at)),
-          set: [dispatch_state: "completed", finished_at: now()]
+          set: [dispatch_state: "completed", finished_at: Clock.now()]
         )
       end
 
@@ -555,7 +556,7 @@ defmodule SymmetryControl.Archive.Dreaming do
 
         claim ->
           Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim.id),
-            set: [state: "failed", updated_at: now()]
+            set: [state: "failed", updated_at: Clock.now()]
           )
 
           _ = reason
@@ -576,11 +577,8 @@ defmodule SymmetryControl.Archive.Dreaming do
   @spec budget_remaining(binary()) :: integer()
   def budget_remaining(project_id), do: daily_remaining(project_id)
 
-  @spec now() :: DateTime.t()
-  def now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
-
   @spec adhoc_idle_cutoff() :: DateTime.t()
-  def adhoc_idle_cutoff, do: DateTime.shift(now(), minute: -adhoc_idle_minutes())
+  def adhoc_idle_cutoff, do: DateTime.shift(Clock.now(), minute: -adhoc_idle_minutes())
 
   # --- claim helpers -----------------------------------------------------
 
@@ -611,8 +609,8 @@ defmodule SymmetryControl.Archive.Dreaming do
         lease_expires_at: lease_deadline(),
         retry_count: 0,
         state: "claimed",
-        inserted_at: now(),
-        updated_at: now()
+        inserted_at: Clock.now(),
+        updated_at: Clock.now()
       }
     ])
 
@@ -636,7 +634,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   defp update_claim!(claim_id, attrs) do
-    attrs = Map.put(attrs, :updated_at, now())
+    attrs = Map.put(attrs, :updated_at, Clock.now())
     Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim_id), set: Map.to_list(attrs))
   end
 
@@ -848,7 +846,7 @@ defmodule SymmetryControl.Archive.Dreaming do
     |> Keyword.get(key, default)
   end
 
-  defp lease_deadline, do: DateTime.shift(now(), second: config(:lease_seconds, @default_lease_seconds))
+  defp lease_deadline, do: DateTime.shift(Clock.now(), second: config(:lease_seconds, @default_lease_seconds))
   defp daily_budget, do: config(:daily_budget_microusd, @default_daily_budget)
   defp attempt_budget, do: config(:attempt_budget_microusd, @default_attempt_budget)
   defp min_sessions, do: config(:min_sessions, @default_min_sessions)
@@ -880,7 +878,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   defp day_start do
-    now = DateTime.utc_now()
+    now = Clock.now()
     DateTime.truncate(%{now | hour: 0, minute: 0, second: 0, microsecond: {0, 0}}, :microsecond)
   end
 

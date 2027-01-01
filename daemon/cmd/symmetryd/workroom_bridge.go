@@ -112,6 +112,7 @@ type supervisedTurnBridge struct {
 	turnReadyCh          chan struct{}
 	turnReadyOnce        sync.Once
 	seedConsumedCh       chan struct{}
+	streamDoneCh         chan struct{}
 	live                 *liveWorkroomEmitter
 	seedConsumedOnce     sync.Once
 	seedConsumed         bool
@@ -166,6 +167,7 @@ func newSupervisedTurnBridge(
 		launch:             launch,
 		turnReadyCh:        make(chan struct{}),
 		seedConsumedCh:     make(chan struct{}),
+		streamDoneCh:       make(chan struct{}),
 		sink:               sink,
 		rt:                 rt,
 		stdin:              stdin,
@@ -209,11 +211,21 @@ func (b *supervisedTurnBridge) WaitSeedConsumed(ctx context.Context, timeout tim
 		waitCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	var cause error
 	select {
 	case <-b.seedConsumedCh:
 		return nil
+	case <-b.streamDoneCh:
+		cause = errors.New("child output stream ended")
 	case <-waitCtx.Done():
-		return fmt.Errorf("turn seed consumption unverified (child did not acknowledge canonical seed for run %s turn %s): %w", b.runID, b.turnID, waitCtx.Err())
+		cause = waitCtx.Err()
+	}
+	// A child that acknowledges and exits closes both channels: consumption wins.
+	select {
+	case <-b.seedConsumedCh:
+		return nil
+	default:
+		return fmt.Errorf("turn seed consumption unverified (child did not acknowledge canonical seed for run %s turn %s): %w", b.runID, b.turnID, cause)
 	}
 }
 
@@ -271,6 +283,7 @@ func (b *supervisedTurnBridge) DrainStderr(_ context.Context, r io.Reader) error
 // NDJSON frames (`{"symmetry_event": ...}`) drive native tool observation, prompt approval
 // confirmation, and steer confirmation; all regular output passes through the streaming scrubber.
 func (b *supervisedTurnBridge) Drain(ctx context.Context, r io.Reader) error {
+	defer close(b.streamDoneCh)
 	// Approval work is spawned per `approval_request` line and waits for the
 	// turn-ready handshake. Derive a stream lifecycle context so that work stops
 	// as soon as this stream ends (or the run cancels), even when the child never

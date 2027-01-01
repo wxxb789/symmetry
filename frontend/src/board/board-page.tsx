@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { createLatest } from "../lib/latest.ts";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import { createTask, fetchBoard, formatApiError, updateTaskState } from "../lib/portal-api.ts";
@@ -84,6 +84,7 @@ function NewTaskDialog(props: {
             <input
               type="text"
               required
+              maxlength="240"
               value={title()}
               placeholder="Enforce host filesystem worktree writer lock"
               class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
@@ -517,7 +518,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   createEffect(
     () => [search["project"], search["state"], search["mode"], search["q"]] as const,
     () => {
-      load();
+      untrack(() => load());
       return () => reads.cancel();
     },
   );

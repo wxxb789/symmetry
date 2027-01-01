@@ -13,7 +13,8 @@ import (
 )
 
 // fakeCLIDir is the only directory on PATH that holds harness binaries: a
-// `codex` and a `claude` that are this test binary running a scripted agent.
+// `codex`, a `claude` and an `omp` that are this test binary running a scripted
+// agent.
 var fakeCLIDir string
 
 // TestMain isolates the package from the host once, so tests can run in
@@ -27,7 +28,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	fakeCLIDir = filepath.Join(root, "bin")
-	installFakeCLIs(fakeCLIDir, "codex", "claude", "ccc")
+	installFakeCLIs(fakeCLIDir, "codex", "claude", "ccc", "omp")
 
 	git, err := exec.LookPath("git")
 	if err != nil {

@@ -18,11 +18,11 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
   alias SymmetryControl.Archive.DreamAttemptInput
   alias SymmetryControl.Archive.DreamBatchClaim
   alias SymmetryControl.Archive.DreamClaimAttempt
-  alias SymmetryControl.Archive.Dreaming
   alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
 
   @max_title 120
@@ -291,7 +291,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         disposition: "proposed",
         dream_batch_id: claim.id,
         claim_attempt_id: attempt_id,
-        inserted_at: Dreaming.now()
+        inserted_at: Clock.now()
       }
     ])
 
@@ -312,7 +312,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
         conflict? ->
           Repo.update_all(from(n in MemoryNote, where: n.id == ^note_row.id),
-            set: [state: "proposed_conflict", lock_version: note_row.lock_version + 1, updated_at: Dreaming.now()]
+            set: [state: "proposed_conflict", lock_version: note_row.lock_version + 1, updated_at: Clock.now()]
           )
 
           "proposed_conflict"
@@ -332,7 +332,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
               current_revision_id: revision_id,
               state: "active",
               lock_version: note_row.lock_version + 1,
-              updated_at: Dreaming.now()
+              updated_at: Clock.now()
             ]
           )
 
@@ -371,8 +371,8 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         category: note.category,
         state: "active",
         lock_version: 1,
-        inserted_at: Dreaming.now(),
-        updated_at: Dreaming.now()
+        inserted_at: Clock.now(),
+        updated_at: Clock.now()
       }
     ])
 
@@ -432,13 +432,13 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
   defp finish_attempt!(attempt_id, spend) do
     Repo.update_all(from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
-      set: [actual_spend_microusd: max(spend, 0), dispatch_state: "completed", finished_at: Dreaming.now()]
+      set: [actual_spend_microusd: max(spend, 0), dispatch_state: "completed", finished_at: Clock.now()]
     )
   end
 
   defp succeed_claim!(claim_id) do
     Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim_id),
-      set: [state: "succeeded", updated_at: Dreaming.now()]
+      set: [state: "succeeded", updated_at: Clock.now()]
     )
   end
 

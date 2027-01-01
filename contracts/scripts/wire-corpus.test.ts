@@ -90,12 +90,12 @@ test("the manifest builder classifies by layout and file-name prefix, in a fixed
     write("schema/a/invalid/no.json");
     const entries = buildCorpusManifest(root, new Set(["a", "b"]));
     assert.deepEqual(
-      entries.map((entry) => [entry.key, entry.verdict, entry.code]),
+      entries.map((entry) => [entry.key, entry.verdict]),
       [
-        ["raw/valid/oversized.json", "ok", null],
-        ...Object.keys(codes).sort().map((name) => [`raw/invalid/${name}.json`, codes[name], codes[name]]),
-        ["schema/a/invalid/no.json", "rejected", null],
-        ["schema/b/valid/ok.json", "accepted", null],
+        ["raw/valid/oversized.json", "ok"],
+        ...Object.keys(codes).sort().map((name) => [`raw/invalid/${name}.json`, codes[name]]),
+        ["schema/a/invalid/no.json", "rejected"],
+        ["schema/b/valid/ok.json", "accepted"],
       ],
     );
     const strays: Array<[string, RegExp]> = [
@@ -113,59 +113,12 @@ test("the manifest builder classifies by layout and file-name prefix, in a fixed
   }
 });
 
-// Boundary shapes the shared fixtures do not carry. Each case edits an accepted fixture of its schema.
-type Edit = (document: any) => void;
-const session = (edit: Edit): Edit => (document) => edit(document.sessions[0]);
-const entry = (edit: Edit): Edit => (document) => edit(document.manifest.entries[0]);
-
-const REJECTED: Record<string, Array<[string, Edit]>> = {
-  "archive-ingest-request": [
-    ...["seeded_from_incarnation_seq", "seeded_up_to_turn_seq"].flatMap((key): Array<[string, Edit]> => [
-      [`${key} 0`, session((s) => (s[key] = 0))],
-      [`${key} null`, session((s) => (s[key] = null))],
-    ]),
-    ["case-folded seed key", session((s) => (s.Seeded_From_Incarnation_Seq = 1))],
-    ["case-folded second seed key", session((s) => (s.Seeded_Up_To_Turn_Seq = 1))],
-    ["case-folded top-level key", (d) => (d.Git_Branch = "main")],
-    ["empty batch_id", (d) => (d.batch_id = "")],
-    ["empty head_oid", session((s) => (s.head_oid = ""))],
-    ["empty occurred_at", session((s) => (s.turns[0].occurred_at = ""))],
-  ],
-  "relay-stage-request": [
-    ["no manifest", (d) => delete d.manifest],
-    ["symlink mode", entry((e) => (e.mode = "120000"))],
-    ["extra entry field", entry((e) => (e.executable = true))],
-    ["20001 entries", (d) => (d.manifest.entries = Array(20001).fill(d.manifest.entries[0]))],
-    ["path over 4096", entry((e) => (e.path = "a".repeat(4097)))],
-    ["empty path", entry((e) => (e.path = ""))],
-  ],
-  "gdd-intent-create": [["no schema_version", (d) => delete d.schema_version]],
-  "gdd-intent-admit": [["no schema_version", (d) => delete d.schema_version]],
-  "portal-project-ref": [["null name", (d) => (d.name = null)], ["null slug", (d) => (d.slug = null)]],
-  "portal-task-view": [["null project_slug", (d) => (d.project_slug = null)], ["null project_name", (d) => (d.project_name = null)]],
-  "portal-created-task-view": [["null project_slug", (d) => (d.project_slug = null)]],
-  "portal-workroom-overview-view": [["null project_slug", (d) => (d.project_slug = null)]],
-  "portal-memory-pin-view": [["no pinned_by_user_id", (d) => delete d.pinned_by_user_id]],
-};
-
-const ACCEPTED: Record<string, Array<[string, Edit]>> = {
-  "archive-ingest-request": [["seed fields present", session((s) => Object.assign(s, { seeded_from_incarnation_seq: 1, seeded_up_to_turn_seq: 1 }))]],
-  "relay-stage-request": [["no entries", (d) => (d.manifest.entries = [])]],
-  "room-state-updated": [["driverless projection", (d) => (d.driver = { user_id: null, revision: 1, execution_mode: "interactive", mode_generation: 1 })]],
-  "workroom-join": [["driverless projection", (d) => (d.projection.driver = { user_id: null, revision: 1, execution_mode: "gdd", mode_generation: 1 })]],
-};
-
-test("boundary shapes are judged the same by Ajv2020 and valibot", () => {
-  for (const [accepted, table] of [[false, REJECTED], [true, ACCEPTED]] as const) {
-    for (const [name, cases] of Object.entries(table)) {
-      // The workroom-join case needs the delta mode, which carries a projection.
-      const base = fixturesOf(name, "valid").map(json).find((document) => name !== "workroom-join" || "projection" in document);
-      assert.ok(base, name);
-      for (const [label, edit] of cases) {
-        const document: any = structuredClone(base);
-        edit(document);
-        assert.deepEqual([ajv.get(name)!(document), valibot(name, document)], [accepted, accepted], `${name}: ${label}`);
-      }
-    }
+// The one boundary a shared fixture cannot carry: 20001 entries exceed the scanner's byte cap.
+test("a relay manifest over 20000 entries is rejected by Ajv2020 and valibot", () => {
+  const base: any = json(fixturesOf("relay-stage-request", "valid")[0]!);
+  base.manifest.entries = Array(20001).fill(base.manifest.entries[0]);
+  const bounded = { ...base, manifest: { ...base.manifest, entries: base.manifest.entries.slice(0, 20000) } };
+  for (const [document, accepted] of [[bounded, true], [base, false]] as const) {
+    assert.deepEqual([ajv.get("relay-stage-request")!(document), valibot("relay-stage-request", document)], [accepted, accepted]);
   }
 });

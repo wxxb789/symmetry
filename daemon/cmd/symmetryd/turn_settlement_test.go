@@ -27,8 +27,7 @@ func (f *writerFixture) runTurn(t testing.TB, argv []string, sink *workroomTimel
 	if sink == nil {
 		sink = newWorkroomTimelineSink(io.Discard)
 	}
-	var stdout bytes.Buffer
-	return executeAdmittedTurn(ctx, f.rt, run, f.repo.Dir, "", "", argv, sink, nil, &stdout)
+	return executeAdmittedTurn(ctx, f.rt, run, f.repo.Dir, "", "", argv, sink, nil, &f.stdout)
 }
 
 func (f *writerFixture) published(t testing.TB) control.RoomMessageRequest {
@@ -60,17 +59,18 @@ func TestInteractiveTurnEndStateFollowsProcessAndStreamOutcome(t *testing.T) {
 		argv  agent
 		setup func(f *writerFixture)
 		state string
+		held  bool
 	}{
-		{"published reply", codexTurn(codexReply("done")), nil, "succeeded"},
-		{"silent reply", codexTurn(codexReply("NO_REPLY")), nil, "succeeded"},
+		{"published reply", codexTurn(codexReply("done")), nil, "succeeded", false},
+		{"silent reply", codexTurn(codexReply("NO_REPLY")), nil, "succeeded", false},
 		{"held stale reply", codexTurn(codexReply("late")), func(f *writerFixture) {
 			f.Handle("POST", "/api/v2/runs/"+f.spec.runID+"/room-messages", "",
 				controltest.Script(controltest.Error(409, gen.ErrorStaleRoomSeq)))
-		}, "succeeded"},
+		}, "succeeded", true},
 		{"provider stream failure", agent{
 			`out {"type":"thread.started","thread_id":"thread-1"}`, `out {"type":"turn.started"}`,
 			`out {"type":"turn.failed"}`,
-		}, nil, "failed"},
+		}, nil, "failed", false},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -90,6 +90,16 @@ func TestInteractiveTurnEndStateFollowsProcessAndStreamOutcome(t *testing.T) {
 			}
 			if locks := f.locks(t); len(locks) != 0 {
 				t.Fatalf("writer lock retained after a proven stop: %+v", locks)
+			}
+			wantHeld := 0
+			if test.held {
+				wantHeld = 1
+			}
+			if got := len(f.Calls("/room-held-drafts")); got != wantHeld {
+				t.Fatalf("held drafts sent = %d, want %d", got, wantHeld)
+			}
+			if got := strings.Contains(f.stdout.String(), `"held": true`); got != test.held {
+				t.Fatalf("output = %s", f.stdout.String())
 			}
 		})
 	}

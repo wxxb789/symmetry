@@ -1206,12 +1206,12 @@
       "request_schema": "pr-review-admit-request",
       "response": {
         "status": 200,
-        "schema": "pr-review-admit-receipt"
+        "schema": "pr-review-submission"
       },
       "responses": [
         {
           "status": 200,
-          "schema": "pr-review-admit-receipt"
+          "schema": "pr-review-submission"
         }
       ],
       "parameters": [
@@ -3488,7 +3488,6 @@
     "gdd-publication-destination",
     "gdd-publication-result",
     "gdd-reconciled-intent-view",
-    "gdd-stage-intent",
     "gdd-stage-intent-view",
     "gdd-stage-request-view",
     "git-oid",
@@ -3540,7 +3539,6 @@
     "portal-workroom-summary",
     "post-message-request",
     "poster-authorization-request",
-    "pr-review-admit-receipt",
     "pr-review-admit-request",
     "pr-review-packet",
     "pr-review-pending-request",

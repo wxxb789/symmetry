@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,8 @@ import (
 
 // One resident serve runs a supervised writer turn, a collector pass, the MCP
 // proxy and a diff projection together, then shuts down under the live turn.
-// Not parallel: it feeds the client's process stdin seam.
 func TestResidentServesConcurrentCommandsAndProvesTheStopOnShutdown(t *testing.T) {
+	t.Parallel()
 	gitSlots.Acquire(t)
 	f := newCollectorFixture(t)
 	spec := newRunSpec("writer")
@@ -33,9 +34,9 @@ func TestResidentServesConcurrentCommandsAndProvesTheStopOnShutdown(t *testing.T
 	statePath := f.rt.store.Path()
 	stop := startResident(t, statePath, residentDispatch(f.rt))
 	ctx := testContext(t)
-	forward := func(stdout *strings.Builder, args ...string) error {
+	forward := func(stdin io.Reader, stdout *strings.Builder, args ...string) error {
 		var stderr strings.Builder
-		err := runViaResident(ctx, args, stdout, &stderr)
+		err := runViaResident(ctx, args, stdin, stdout, &stderr)
 		if strings.Contains(stderr.String()+errString(err), "database is locked") {
 			t.Errorf("%v reported SQLite busy", args)
 		}
@@ -46,7 +47,7 @@ func TestResidentServesConcurrentCommandsAndProvesTheStopOnShutdown(t *testing.T
 	turn := make(chan error, 1)
 	var turnOut strings.Builder
 	go func() {
-		turn <- forward(&turnOut, append([]string{"workroom", "admit", "--workroom", spec.workroomID, "--state", statePath,
+		turn <- forward(nil, &turnOut, append([]string{"workroom", "admit", "--workroom", spec.workroomID, "--state", statePath,
 			"--path", f.repo.Dir, "--"}, agent{"write " + started + " yes", "hang"}.argv(t)...)...)
 	}()
 	eventually(t, "the supervised child", func() bool {
@@ -59,21 +60,21 @@ func TestResidentServesConcurrentCommandsAndProvesTheStopOnShutdown(t *testing.T
 		return err == nil
 	})
 
-	commandStdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
-	t.Cleanup(func() { commandStdin = os.Stdin })
+	rpc := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
 	var mcp, diff, collected strings.Builder
 	var commands sync.WaitGroup
 	for _, command := range []struct {
-		out  *strings.Builder
-		args []string
+		stdin io.Reader
+		out   *strings.Builder
+		args  []string
 	}{
-		{&mcp, []string{"mcp-proxy", "--state", statePath}},
-		{&diff, []string{"workroom", "diff", "--task", spec.taskID, "--run", spec.runID, "--worktree", newUUID(),
+		{rpc, &mcp, []string{"mcp-proxy", "--state", statePath}},
+		{nil, &diff, []string{"workroom", "diff", "--task", spec.taskID, "--run", spec.runID, "--worktree", newUUID(),
 			"--state", statePath, "--path", f.repo.Dir}},
-		{&collected, []string{"collect", "--once", "--state", statePath, "--roots", f.root, "--repo", "org/e2e=" + originURL}},
+		{nil, &collected, []string{"collect", "--once", "--state", statePath, "--roots", f.root, "--repo", "org/e2e=" + originURL}},
 	} {
 		commands.Go(func() {
-			if err := forward(command.out, command.args...); err != nil {
+			if err := forward(command.stdin, command.out, command.args...); err != nil {
 				t.Errorf("%v: %v", command.args, err)
 			}
 		})

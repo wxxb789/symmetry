@@ -47,4 +47,11 @@ defmodule SymmetryControl.Archive.MemoryLifecycleTest do
 
     assert {:ok, %{"state" => "archived"}} = Lifecycle.reject(ctx.member, current)
   end
+
+  test "the list shows a current revision only while recall can return it", ctx do
+    %{note_id: visible} = ArchiveWorld.note!(ctx.world, disposition: "approved")
+    ArchiveWorld.note!(ctx.world, disposition: "superseded")
+
+    assert {:ok, [%{"note_id" => ^visible}]} = Lifecycle.list(ctx.member)
+  end
 end

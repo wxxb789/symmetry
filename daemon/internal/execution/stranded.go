@@ -30,8 +30,9 @@ type StrandedWriter struct {
 // String is the operator report of status, recover and the log.
 func (w StrandedWriter) String() string {
 	return fmt.Sprintf("stranded writer: worktree %s run %s claim %s has no Stop Proof, so its Writer Lock stays held. "+
-		"Confirm that no process of the run is still writing, forfeit this instance in Control, "+
-		"then stop symmetryd, delete the state directory %s and enroll again.",
+		"Confirm that no process of the run is still writing, then reset the instance as "+
+		"docs/runbooks/symmetryd-onboarding.md section 6.1 says: stop symmetryd, forfeit this instance in Control, "+
+		"delete the state directory %s and run symmetryd enroll --re-enroll --instance-id <instance-id>.",
 		w.WorktreeID, w.RunID, w.ClaimID, w.StateDir)
 }
 

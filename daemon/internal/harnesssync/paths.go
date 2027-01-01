@@ -385,6 +385,13 @@ func randomSuffix() string {
 	return hex.EncodeToString(buffer[:])
 }
 
+// specialEntry reports an entry that is neither a directory nor a regular file:
+// a symlink, junction, FIFO, socket or device. Managed and staged trees refuse
+// one before opening it, because the open can redirect or block forever.
+func specialEntry(info fs.FileInfo) bool {
+	return !info.IsDir() && !info.Mode().IsRegular()
+}
+
 // walkTree visits every entry below base in one trusted root, naming each entry
 // relative to base. Directories are read through the root, so a tree can never
 // be walked outside it.

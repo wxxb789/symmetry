@@ -5,9 +5,10 @@ description: Implement or review Symmetry changes to goal/task transitions, leas
 
 # Durable transition
 
-Read the relevant sections of [core](../../../docs/design/core.md),
-[data](../../../docs/design/data.md) and [protocol](../../../docs/design/protocol.md).
-Existing execution behavior also follows docs/protocol-v1.md.
+Read the relevant sections of the [design decisions](../../../docs/design/README.md),
+[domain model](../../../docs/design/architecture-and-auth.md),
+[collaboration state](../../../docs/design/collaboration-and-context.md) and
+[execution protocol](../../../contracts/protocol.md).
 
 Before editing, identify authoritative rows, transaction/lock order, mutation
 identity, accepted revision/fence, and each external side effect. Draw the actual

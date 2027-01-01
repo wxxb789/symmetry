@@ -68,7 +68,7 @@ defmodule SymmetryControl.Workrooms.LockOrderConcurrencyTest do
       candidate_oid: Fixtures.oid(),
       file_manifest_sha256: Fixtures.sha256("manifest"),
       target_instance_id: target.instance.id,
-      manifest: %{"files" => []}
+      manifest: %{"entries" => [], "total_bytes" => 0}
     }
 
     {:ok, staged} = SnapshotRelay.stage_candidate(world.task_id, world.instance.credential, candidate)

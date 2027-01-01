@@ -51,6 +51,7 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
   return (
     <Show
       when={readyUser()}
+      keyed
       fallback={
         <main class="flex h-dvh items-center justify-center bg-canvas obsidian-grain text-on-surface">
           <p role="status" class="text-body-sm text-ink-secondary">
@@ -59,7 +60,7 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
         </main>
       }
     >
-      {(user) => <SessionContext value={user()}>{props.children(user())}</SessionContext>}
+      {(user) => <SessionContext value={user}>{props.children(user)}</SessionContext>}
     </Show>
   );
 }

@@ -48,7 +48,11 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
 - `src/lib/room-commands.ts` is the only place room commands are built, fenced,
   routed (HTTP or channel) and retried; components call `room.commands` intents and render
   command state. Optimistic fences come from the current projection; an intent
-  that needs the driver fence does nothing until the room has projected it.
+  that needs the driver fence does nothing until the room has projected it. Two
+  Room Commands stay outside it: worktree bind and relay invite are portal HTTP
+  mutations whose dialogs (`src/workroom/dialogs.tsx`) keep their own
+  `client_command_id` until success or a 4xx; the bind takes its fence from
+  `room.commands.driverRevision()`.
 - Commands stay pending until an authoritative receipt; a pending or rejected
   takeover never grants authority in the UI. A push timeout makes the outcome
   `unknown`; a retry resends the original payload under the same
@@ -76,3 +80,4 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
 | build | `pnpm build` (Vite build, then stages into `control/priv/static/portal/`) |
 
 Set `PLAYWRIGHT_BROWSERS_PATH` when Chromium lives outside the default cache.
+Gate 4 is manual: no harness group or CI workflow runs it.

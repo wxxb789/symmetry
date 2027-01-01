@@ -6,15 +6,15 @@ export const DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
 /**
  * One `generated/corpus-manifest.json` entry. `verdict` is exactly what every runtime must report for
- * the fixture; `code` is the rejection class of a raw fixture the scanner must refuse.
+ * the fixture; for a raw fixture the scanner must refuse, it is the rejection class.
  */
 export type CorpusEntry = {
   key: string;
   /** Relative to `contracts/`. */
   path: string;
 } & (
-  | { kind: "raw"; schema: null; verdict: "ok" | WireFailureCode; code: WireFailureCode | null }
-  | { kind: "schema"; schema: string; verdict: "accepted" | "rejected"; code: null }
+  | { kind: "raw"; schema: null; verdict: "ok" | WireFailureCode }
+  | { kind: "schema"; schema: string; verdict: "accepted" | "rejected" }
 );
 
 export type CorpusFixture = CorpusEntry & { bytes: Uint8Array };

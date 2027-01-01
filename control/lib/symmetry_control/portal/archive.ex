@@ -8,12 +8,12 @@ defmodule SymmetryControl.Portal.Archive do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.Archive.Dreaming
   alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.SearchBackend
+  alias SymmetryControl.Clock
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -630,7 +630,7 @@ defmodule SymmetryControl.Portal.Archive do
 
             Repo.update_all(
               from(n in MemoryNote, where: n.id == ^note.id),
-              set: [pinned_by_user_id: next_pin, lock_version: next_version, updated_at: Dreaming.now()]
+              set: [pinned_by_user_id: next_pin, lock_version: next_version, updated_at: Clock.now()]
             )
 
             %{

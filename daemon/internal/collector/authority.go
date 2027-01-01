@@ -157,13 +157,12 @@ const (
 // (worktree physical identity + live origin remote) without ever persisting
 // raw paths into OutboxStage.
 type EnrolledAuthority struct {
-	repos           []Repository
-	managed         []ManagedWorktree
-	managedMu       sync.RWMutex
-	managedProvider ManagedWorktreeProvider
-	managedLookup   ManagedWorktreeLookup
-	adHocMu         sync.RWMutex
-	adHocBindings   map[string]adHocWorktreeBinding
+	repos         []Repository
+	managed       []ManagedWorktree
+	managedMu     sync.RWMutex
+	managedLookup ManagedWorktreeLookup
+	adHocMu       sync.RWMutex
+	adHocBindings map[string]adHocWorktreeBinding
 }
 
 type adHocWorktreeBinding struct {

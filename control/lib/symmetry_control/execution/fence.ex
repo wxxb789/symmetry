@@ -24,6 +24,7 @@ defmodule SymmetryControl.Execution.Fence do
     * writer admission (no run yet): `request -> worktree -> claim -> instances`
     * turn start: `lease -> turn_receipt -> claim`
     * snapshot transfer: `transfer -> worktrees (sorted) -> claims (sorted)`
+    * Diff report: `worktrees (sorted) -> claim -> lease (FOR KEY SHARE)`, run read unlocked
     * worktree register/heartbeat: `worktrees (sorted) -> instances`
     * instance forfeiture: see `lock_instance_scope!/2`
 
@@ -60,6 +61,7 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence.Caller
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
@@ -456,19 +458,10 @@ defmodule SymmetryControl.Execution.Fence do
 
   def matches?(_run, _lease, _attrs), do: false
 
-  @doc "A run lease is live through its exact expiry instant."
-  @spec lease_live?(DateTime.t(), DateTime.t()) :: boolean()
-  def lease_live?(expires_at, now), do: DateTime.compare(now, expires_at) != :gt
-
-  @doc "SQL counterpart of `lease_live?/2` for Ecto query predicates."
-  defmacro live_lease_where(expires_at, now) do
-    quote do: unquote(expires_at) >= unquote(now)
-  end
-
   @doc "Rejects `:lease_expired` unless the locked lease is still live."
   @spec require_live!(t()) :: t()
   def require_live!(%__MODULE__{lease: lease} = fence) do
-    if lease_live?(lease.expires_at, Clock.now()), do: fence, else: Repo.rollback(:lease_expired)
+    if Lease.lease_live?(lease.expires_at, Clock.now()), do: fence, else: Repo.rollback(:lease_expired)
   end
 
   @doc """
@@ -532,7 +525,7 @@ defmodule SymmetryControl.Execution.Fence do
 
     cond do
       not matches?(run, lease, fence_attrs) -> {:error, :ownership_lost}
-      not lease_live?(lease.expires_at, Clock.now()) -> {:error, :lease_expired}
+      not Lease.lease_live?(lease.expires_at, Clock.now()) -> {:error, :lease_expired}
       not state? -> {:error, :turn_not_active}
       not turn? -> {:error, :turn_not_active}
       true -> :ok

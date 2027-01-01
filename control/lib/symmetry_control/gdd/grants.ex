@@ -11,6 +11,7 @@ defmodule SymmetryControl.Gdd.Grants do
   alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -241,7 +242,7 @@ defmodule SymmetryControl.Gdd.Grants do
         cond do
           run.state not in ["claimed", "running"] or request.disposition != "stage" or
             request.stage not in ["implement", "simplify"] or
-              not Fence.lease_live?(fence.lease.expires_at, now) ->
+              not Lease.lease_live?(fence.lease.expires_at, now) ->
             Repo.rollback(:ownership_lost)
 
           is_binary(run.subject_commit_oid) and run.subject_commit_oid != subject_commit_oid ->

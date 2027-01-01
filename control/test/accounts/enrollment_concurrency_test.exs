@@ -4,7 +4,6 @@ defmodule SymmetryControl.Accounts.EnrollmentConcurrencyTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.EntraStub
-  alias SymmetryControl.Settings
 
   test "a proof that expires while blocked on the instance lock rolls back entirely" do
     user = Fixtures.user()
@@ -16,22 +15,15 @@ defmodule SymmetryControl.Accounts.EnrollmentConcurrencyTest do
         Repo.one!(from i in Accounts.Instance, where: i.id == ^instance.id, lock: "FOR UPDATE")
       end)
 
-    # The deadline (`exp + skew`, whole seconds) is real wall-clock time, 0.5 to 1.5 s away.
-    deadline = div(System.system_time(:millisecond) + 1_500, 1_000)
-
-    proof =
-      EntraStub.enrollment_token(%{
-        "tid" => user.entra_tid,
-        "oid" => user.entra_oid,
-        "exp" => deadline - Settings.clock_skew_seconds()
-      })
+    World.freeze!()
+    proof = EntraStub.enrollment_token(%{"tid" => user.entra_tid, "oid" => user.entra_oid})
 
     attrs = Fixtures.instance_attrs(machine_fingerprint: instance.record.machine_fingerprint)
     enroller = Task.async(fn -> Accounts.enroll_instance(proof, attrs) end)
     wait_blocked_on!(holder)
 
-    Process.send_after(self(), :deadline_passed, max(deadline * 1_000 - System.system_time(:millisecond), 0))
-    assert_receive :deadline_passed, 3_000
+    # Past the proof's 600 s lifetime and any clock skew; the blocked enroller reads this clock.
+    World.advance!(3_600)
     release!(holder)
 
     assert {:error, {:entra, :token_expired}} = Task.await(enroller)

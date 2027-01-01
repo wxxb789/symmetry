@@ -6,8 +6,8 @@ import { fakeContext, processResult } from "./support.ts";
 
 const line = (index: string, file: string): string => `${index}    w/lf    attr/                 \t${file}`;
 
-test("only LF and binary index entries pass", () => {
-  const output = [line("i/lf", "a"), line("i/-text", "b.png"), line("i/crlf", "c d"), line("i/mixed", "e"), "no tab", ""].join("\n");
+test("only LF, binary and line-ending-free index entries pass", () => {
+  const output = [line("i/lf", "a"), line("i/-text", "b.png"), line("i/none", ".gitkeep"), line("i/crlf", "c d"), line("i/mixed", "e"), "no tab", ""].join("\n");
   assert.deepEqual(findEolViolations(output), {
     violations: [{ file: "c d", marker: "i/crlf" }, { file: "e", marker: "i/mixed" }],
     malformed: ["no tab"],

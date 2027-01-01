@@ -12,6 +12,7 @@ defmodule SymmetryControl.Archive.Retention do
 
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
 
   @default_days 365
@@ -104,9 +105,7 @@ defmodule SymmetryControl.Archive.Retention do
   end
 
   defp cutoff(nil, days) do
-    DateTime.utc_now()
-    |> DateTime.shift(second: -(days(days) * @seconds_per_day))
-    |> DateTime.truncate(:microsecond)
+    DateTime.shift(Clock.now(), second: -(days(days) * @seconds_per_day))
   end
 
   defp cutoff(%DateTime{} = value, _days), do: DateTime.truncate(value, :microsecond)

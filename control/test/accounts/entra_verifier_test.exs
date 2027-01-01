@@ -29,6 +29,13 @@ defmodule SymmetryControl.Accounts.EntraVerifierTest do
     assert {:ok, _} = EntraVerifier.verify_enrollment_token(EntraStub.enrollment_token(%{"scp" => "a Instance.Enroll"}))
   end
 
+  test "a token's lifetime is judged by the control clock" do
+    token = EntraStub.enrollment_token()
+    SymmetryControl.Clock.put_test_time(DateTime.shift(DateTime.utc_now(), day: 1))
+
+    assert EntraVerifier.verify_enrollment_token(token) == {:error, :token_expired}
+  end
+
   test "browser login accepts only an identity token with a subject and numeric lifetime" do
     refusals = [
       {%{"nbf" => nil}, :token_invalid},

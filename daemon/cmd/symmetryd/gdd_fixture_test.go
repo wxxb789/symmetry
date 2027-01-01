@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -83,10 +84,7 @@ func (f *gddFixture) request(stage string, seed map[string]any) (control.Pending
 	f.Handle("POST", "/api/v2/gdd/intents", "gdd-intent-create", func(request contractfake.Request) (int, []byte) {
 		_ = json.Unmarshal(request.Body, &created)
 		intent = f.intentView(created, stage)
-		admitted := map[string]any{}
-		for key, value := range intent {
-			admitted[key] = value
-		}
+		admitted := maps.Clone(intent)
 		admitted["state"], admitted["admission_disposition"] = "dispatch_admitted", "fresh"
 		if stage == "publish" {
 			admitted["admission_disposition"] = "replay_readback_only"
@@ -100,7 +98,9 @@ func (f *gddFixture) request(stage string, seed map[string]any) (control.Pending
 			}
 		}
 		f.Handle("POST", "/api/v2/gdd/intents/"+intent["id"].(string)+"/admit", "gdd-intent-admit", controltest.Script(script...))
-		return reply(intent)
+		view := maps.Clone(intent)
+		view["outcome"] = "created"
+		return reply(view)
 	})
 	f.serveEffects(stage, controltest.JSON(200, effectAck(stage)))
 

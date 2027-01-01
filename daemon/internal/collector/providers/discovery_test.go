@@ -26,7 +26,8 @@ func TestEveryProviderDiscoversItsOwnTranscripts(t *testing.T) {
 		write(t, root, "."+home+"/sessions/s.jsonl", piSession(home+"-1", "/w"))
 	}
 	write(t, root, "dsh/s.jsonl", obj{"type": "session", "version": 2, "id": "dsh-1", "createdAt": 1760000000000})
-	write(t, root, "opencode/rows.jsonl", openCodeRow("m1", "user", obj{"text": "hi"}))
+	// A bare row: no time_created or session field, only the id+data shape.
+	write(t, root, "opencode/rows.jsonl", obj{"id": "m1", "type": "user", "data": obj{"text": "hi"}})
 	if err := os.MkdirAll(filepath.Join(root, "claude", "directory.jsonl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -47,12 +48,7 @@ func TestEveryProviderDiscoversItsOwnTranscripts(t *testing.T) {
 				t.Errorf("%s: discovery inferred provenance: %+v", provider.Kind(), ref)
 			}
 		}
-		if !slices.Contains(ids, want[provider.Kind()]) {
-			t.Errorf("%s: discovered %v", provider.Kind(), ids)
-		}
-		// OpenCode's loose row shape also claims the Copilot header, which
-		// yields no turns under its decoder.
-		if provider.Kind() != "opencode" && len(ids) != 1 {
+		if !slices.Equal(ids, []string{want[provider.Kind()]}) {
 			t.Errorf("%s: discovered %v", provider.Kind(), ids)
 		}
 	}

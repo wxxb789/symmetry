@@ -51,10 +51,8 @@ const PROTOCOL_ROOTS = [
   "loose-git-oid",
   "timestamp",
   "timestamp-nano",
-  "gdd-stage-intent",
   "pr-review-packet",
   "pr-review-result",
-  "pr-review-submission",
   "workroom-live-frame",
 ] as const;
 

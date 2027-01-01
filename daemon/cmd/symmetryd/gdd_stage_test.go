@@ -191,6 +191,7 @@ func TestInterruptedWriterStageIsKilledAndFails(t *testing.T) {
 var vcsTokenKeys = []string{
 	"SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
 	"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "AZURE_DEVOPS_EXT_PAT",
+	"SYMMETRY_GDD_ISOLATED_TOKEN_FILE", "SYMMETRY_GDD_ISOLATED_GIT_CONFIG", "SYMMETRY_GDD_ISOLATED_CREDENTIAL_HELPER",
 }
 
 // envKeys are the upper-cased variable names of a KEY=value listing.

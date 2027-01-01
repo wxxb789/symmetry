@@ -151,4 +151,4 @@ op admitPrReview(
   ...ProtocolHeaders,
   @path request_id: Uuid,
   @body body: PrReviewAdmitRequest,
-): PrReviewAdmitReceipt;
+): { @body body: PrReviewSubmission };

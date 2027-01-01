@@ -128,13 +128,13 @@ func TestForwardedCommandsStreamOutputAndReturnTheResidentError(t *testing.T) {
 		return nil
 	})
 	var stdout, stderr strings.Builder
-	if err := runViaResident(testContext(t), []string{"collect", "--state=" + statePath, "--once"}, &stdout, &stderr); err != nil {
+	if err := runViaResident(testContext(t), []string{"collect", "--state=" + statePath, "--once"}, nil, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
 	if stdout.String() != "collect|--state="+statePath+"|--once" || stderr.String() != "diagnostic" {
 		t.Fatalf("stdout = %q stderr = %q", stdout.String(), stderr.String())
 	}
-	err := runViaResident(testContext(t), []string{"gdd", "--state", statePath}, io.Discard, io.Discard)
+	err := runViaResident(testContext(t), []string{"gdd", "--state", statePath}, nil, io.Discard, io.Discard)
 	var exit *resident.ExitError
 	if !errors.As(err, &exit) || !strings.Contains(err.Error(), "checkpoint refused") {
 		t.Fatalf("err = %v", err)
@@ -154,7 +154,7 @@ func TestRuntimeCommandWithoutServeSaysHowToStartIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			statePath := filepath.Join(dir, "state.db")
-			err := runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, io.Discard, io.Discard)
+			err := runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, nil, io.Discard, io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "symmetryd serve is not running") || !strings.Contains(err.Error(), "start it with") {
 				t.Fatalf("err = %v", err)
 			}
@@ -166,7 +166,7 @@ func TestRuntimeCommandWithoutServeSaysHowToStartIt(t *testing.T) {
 func TestRuntimeCommandDoesNotCreateTheStateDirectory(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(testkit.PrivateTempDir(t), "v2")
-	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", filepath.Join(dir, "state.db")}, io.Discard, io.Discard)
+	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", filepath.Join(dir, "state.db")}, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "symmetryd serve is not running") {
 		t.Fatalf("err = %v", err)
 	}

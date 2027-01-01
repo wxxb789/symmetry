@@ -26,7 +26,7 @@ diverge.
 
 | Group | Checks |
 | --- | --- |
-| `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test (including the Run Fence TLC trace replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.settle_terminal/4`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
+| `control` | mix deps, dev compile, no compile-connected `mix xref` cycles, PostgreSQL 18 reset, mix test (including the Run Fence TLC trace replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.settle_terminal/4`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
@@ -139,4 +139,7 @@ The harness uses Bun built-ins
 - Windows runs never invoke a shell: executables resolve via `Bun.which`/
   `PATHEXT`, `.cmd`/`.bat` arguments reject metacharacters, stdio uses temp
   files, and timed-out trees are killed with `taskkill /T /F` + `windowsHide`.
+- Linux daemon tests need a PID 1 that reaps orphans (a normal CI runner, or
+  `docker run --init`). Without one, killed grandchildren stay zombies and
+  `internal/proc` tests fail with `process tree is still running`.
 - Linux CI is not Windows evidence; `daemon-windows` runs on `windows-latest`.

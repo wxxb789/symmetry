@@ -44,7 +44,6 @@ import { gddPendingStageRequestsView } from "./gdd-pending-stage-requests-view.t
 import { gddPublicationDestination } from "./gdd-publication-destination.ts";
 import { gddPublicationResult } from "./gdd-publication-result.ts";
 import { gddReconciledIntentView } from "./gdd-reconciled-intent-view.ts";
-import { gddStageIntent } from "./gdd-stage-intent.ts";
 import { gddStageIntentView } from "./gdd-stage-intent-view.ts";
 import { gddStageRequestView } from "./gdd-stage-request-view.ts";
 import { gitOid } from "./git-oid.ts";
@@ -96,7 +95,6 @@ import { portalWorkroomOverviewView } from "./portal-workroom-overview-view.ts";
 import { portalWorkroomSummary } from "./portal-workroom-summary.ts";
 import { postMessageRequest } from "./post-message-request.ts";
 import { posterAuthorizationRequest } from "./poster-authorization-request.ts";
-import { prReviewAdmitReceipt } from "./pr-review-admit-receipt.ts";
 import { prReviewAdmitRequest } from "./pr-review-admit-request.ts";
 import { prReviewPacket } from "./pr-review-packet.ts";
 import { prReviewPendingRequest } from "./pr-review-pending-request.ts";
@@ -243,7 +241,6 @@ export const validators = {
   "gdd-publication-destination": gddPublicationDestination,
   "gdd-publication-result": gddPublicationResult,
   "gdd-reconciled-intent-view": gddReconciledIntentView,
-  "gdd-stage-intent": gddStageIntent,
   "gdd-stage-intent-view": gddStageIntentView,
   "gdd-stage-request-view": gddStageRequestView,
   "git-oid": gitOid,
@@ -295,7 +292,6 @@ export const validators = {
   "portal-workroom-summary": portalWorkroomSummary,
   "post-message-request": postMessageRequest,
   "poster-authorization-request": posterAuthorizationRequest,
-  "pr-review-admit-receipt": prReviewAdmitReceipt,
   "pr-review-admit-request": prReviewAdmitRequest,
   "pr-review-packet": prReviewPacket,
   "pr-review-pending-request": prReviewPendingRequest,

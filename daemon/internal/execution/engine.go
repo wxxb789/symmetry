@@ -25,6 +25,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 // Store is the durable local state the lifecycle reads and writes.
@@ -91,6 +92,9 @@ type Engine struct {
 	// captureWaiting, set only by tests, observes an evidence capture about to
 	// wait for the current holder of the worktree.
 	captureWaiting func()
+	// superviseRun, set only by tests, stands in for supervise.Run to produce
+	// outcomes the OS will not, such as an exit without a Stop Proof.
+	superviseRun func(context.Context, supervise.Plan) (supervise.Outcome, error)
 }
 
 func sha256Hex(data []byte) string {
