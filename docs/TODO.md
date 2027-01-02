@@ -11,13 +11,6 @@ Manual tasks and deferred maintenance discovered during scoped changes.
 A bullet that carries no `- [ ]`/`- [x]` marker is a decision note, not a tracked item: it stays
 where it is and is neither moved to `docs/archive/CLOSED-TODO.md` nor deleted with it.
 
-## Pre-v2 backlog
-
-The whole pre-v2 backlog — items recorded 2026-09 through 2026-11 against paths Goal `0011`'s v2
-cutover deleted — moved on 2026-12-11 to `docs/archive/CLOSED-TODO.md` under
-`## Superseded by Goal 0011 v2 cutover`. Reopen one of those items only with a current
-reproduction on `main`.
-
 ## Frontend performance
 
 - [ ] Run Gate 4 (`pnpm --filter @symmetry/frontend test:perf`) on an idle
@@ -106,11 +99,3 @@ refer to that audit.
 - [ ] The browser suite prints 204 `RUN_WITH_ANCESTOR_OWNER` warnings raised inside
       `@solidjs/router` 2.0.1 (not yet reported upstream) and 6 `ResizeObserver loop`
       messages from the virtualizer tests.
-
-## SEO / repository metadata
-
-- [ ] Upload `docs/assets/symmetry-social-preview.png` as the GitHub social
-      preview. GitHub has no REST/GraphQL API for this: open
-      **Settings → Social preview → Edit → Upload an image**, then confirm the
-      card renders on the repository page. The image is 1280×640 and mirrors the
-      README banner (`docs/assets/symmetry-banner.png`).

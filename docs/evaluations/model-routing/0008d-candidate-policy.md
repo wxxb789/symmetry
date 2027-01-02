@@ -116,8 +116,8 @@ overall. The mixed arm's review was also the shorter one (five findings in 223.4
   and in this record's prose, and the already-rendered `path-sha256:` tokens inside the class-A
   records (`019ba55f…` for the fragment `/||` in the a-mixed pair; `e11f3495…`, `810a366d…` and
   `523fbab2…` for the a-strong pair's quoted contract paths). Re-rendering a receipt would break
-  byte-for-byte re-derivation, so the tokens stay as they are; `docs/TODO.md` records the correlation
-  aid and this boundary.
+  byte-for-byte re-derivation, so the tokens stay as they are; `docs/archive/CLOSED-TODO.md` records
+  the correlation aid and this boundary.
 
 ## Evidence gaps and limitations
 
