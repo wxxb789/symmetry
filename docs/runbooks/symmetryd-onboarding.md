@@ -47,6 +47,24 @@ build reports `0.3.0-dev`.
   `XDG_STATE_HOME`, Windows `%LOCALAPPDATA%`, `$HOME`. A relative path — including a
   relative `--state` — resolves against the working directory, so pin absolute paths in
   units and automation.
+- The daemon refuses a state directory that another local user could tamper with, and names
+  the path and the fix. It creates a missing directory owner-only.
+  - The directory must be yours, must not be a symlink or junction, and `state.db` must not be
+    a symlink.
+  - Linux and macOS: the directory must not be group- or other-writable. Read access for others
+    is removed. `state.db`, its `-wal`, `-shm` and `-journal` files, `run`, `resident`,
+    `writer-admission`, `relay-recovery` and `secrets` inside it must be yours and not symlinks.
+    Every ancestor must be owned by you or root and must not be group- or
+    other-writable unless it has the sticky bit. This also applies where the group is your own:
+    a login umask of `0002` (the default on Debian, Ubuntu and Fedora) leaves directories such
+    as `~/.local` at `0775`. Run `chmod go-w <dir>` on the directory the error names.
+  - Windows: the directory's ACL must not grant write access to anyone but you, `SYSTEM` and
+    `Administrators`; the error prints the `icacls` commands. The same entries as above must be
+    yours, must not be junctions or symlinks, and must not grant anyone else write access.
+    Ancestors are not checked.
+  - `state.db` and its `-wal`, `-shm` and `-journal` files must each have exactly one hard link.
+  - Before you repair a state directory that others could write, remove any file in it that you
+    did not create.
 - The 90-day `instance_token` lives in the OS credential store of the account that ran
   `enroll`: Windows Credential Manager, macOS Keychain (`security`), or Linux Secret
   Service (`secret-tool`). Only a lookup reference and SHA-256 digest go into SQLite.

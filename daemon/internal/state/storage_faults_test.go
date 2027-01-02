@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 )
 
 func openFaultStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	store, err := Open(filepath.Join(testkit.PrivateTempDir(t), "private", "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

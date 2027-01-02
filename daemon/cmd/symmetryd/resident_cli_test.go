@@ -5,21 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/localipc"
 	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/resident"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 )
 
 // startResident serves command as the resident owner of statePath. The returned
 // stop cancels it and waits for every command to drain.
 func startResident(t testing.TB, statePath string, command resident.Command) (stop func()) {
 	t.Helper()
+	// As serve does: the lock below must not be what creates the state directory.
+	if err := config.EnsurePrivateStateDir(statePath); err != nil {
+		t.Fatal(err)
+	}
 	endpoint, err := localipc.Resolve(statePath, "serve")
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +118,7 @@ func TestOnlyRuntimeSubcommandsAreForwarded(t *testing.T) {
 
 func TestForwardedCommandsStreamOutputAndReturnTheResidentError(t *testing.T) {
 	t.Parallel()
-	statePath := filepath.Join(t.TempDir(), "state.db")
+	statePath := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	startResident(t, statePath, func(_ context.Context, argv []string, stdio resident.Streams) error {
 		fmt.Fprint(stdio.Stdout, strings.Join(argv, "|"))
 		fmt.Fprint(stdio.Stderr, "diagnostic")
@@ -135,10 +143,35 @@ func TestForwardedCommandsStreamOutputAndReturnTheResidentError(t *testing.T) {
 
 func TestRuntimeCommandWithoutServeSaysHowToStartIt(t *testing.T) {
 	t.Parallel()
-	statePath := filepath.Join(t.TempDir(), "state.db")
-	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "symmetryd serve is not running") || !strings.Contains(err.Error(), "start it with") {
+	existing := filepath.Join(testkit.PrivateTempDir(t), "private")
+	if err := config.EnsurePrivateStateDir(filepath.Join(existing, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{
+		"existing state directory": existing,
+		"missing state directory":  filepath.Join(testkit.PrivateTempDir(t), "private"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			statePath := filepath.Join(dir, "state.db")
+			err := runViaResident(testContext(t), []string{"worktree", "status", "--state", statePath}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "symmetryd serve is not running") || !strings.Contains(err.Error(), "start it with") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+// The client only verifies: a missing state directory stays missing.
+func TestRuntimeCommandDoesNotCreateTheStateDirectory(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(testkit.PrivateTempDir(t), "v2")
+	err := runViaResident(testContext(t), []string{"worktree", "status", "--state", filepath.Join(dir, "state.db")}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "symmetryd serve is not running") {
 		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the client created the state directory: %v", err)
 	}
 }
 

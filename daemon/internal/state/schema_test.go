@@ -11,12 +11,13 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
 func TestReopenPreservesData(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	store := statetest.OpenAt(t, path)
 	must(t, store.SetMetaValue(ctx, "key", "value"))
 	must(t, store.Close())
@@ -30,7 +31,7 @@ func TestReopenPreservesData(t *testing.T) {
 
 func TestConcurrentFirstOpensSucceed(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	errs := make([]error, 6)
 	var group sync.WaitGroup
 	for i := range errs {
@@ -83,7 +84,7 @@ func TestOpenRefusesAnotherSchemaWithoutChangingIt(t *testing.T) {
 	for name, alter := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			path := filepath.Join(t.TempDir(), "state.db")
+			path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 			store := statetest.OpenAt(t, path)
 			write, _ := store.Pools()
 			_, err := write.ExecContext(ctx, alter)

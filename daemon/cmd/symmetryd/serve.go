@@ -88,15 +88,16 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve state database path: %w", err)
 	}
+	// The guard judges the path as given: resolving it first would hide a
+	// symlinked state directory.
+	if err := config.EnsurePrivateStateDir(absoluteStatePath); err != nil {
+		return err
+	}
 	if resolved, evalErr := filepath.EvalSymlinks(absoluteStatePath); evalErr == nil && strings.TrimSpace(resolved) != "" {
 		absoluteStatePath = resolved
 	} else if dirResolved, dirErr := filepath.EvalSymlinks(filepath.Dir(absoluteStatePath)); dirErr == nil && strings.TrimSpace(dirResolved) != "" {
 		absoluteStatePath = filepath.Join(dirResolved, filepath.Base(absoluteStatePath))
 	}
-	if err := os.MkdirAll(filepath.Dir(absoluteStatePath), 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
-	}
-
 	// One resident owner per state database: the OS lock is the authority that
 	// also licenses stale IPC endpoint cleanup.
 	lock, err := oslock.Acquire(filepath.Join(filepath.Dir(absoluteStatePath), "resident", "state.db.lock"), oslock.NonBlocking)

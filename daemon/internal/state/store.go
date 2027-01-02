@@ -9,12 +9,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"modernc.org/sqlite"
 )
@@ -117,14 +117,23 @@ func (s *Store) ScrubOutbox(payload []byte) ([]byte, error) {
 	return scrub(payload)
 }
 
-// Open creates or opens the state database. A database with another schema
-// fails closed with ErrSchemaMismatch before any table or row is changed.
+// Open creates or opens the state database. It first refuses a state directory
+// another local user could tamper with (config.EnsurePrivateStateDir), creating
+// a missing one owner-only, and Path reports the absolute path it judged. A
+// database with another schema fails closed with ErrSchemaMismatch before any
+// table or row is changed.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("state path is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create state directory: %w", err)
+	// The guard and SQLite must see one path. Abs drops ".." lexically, while the
+	// kernel resolves it after following symlinks, which can lead elsewhere.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve state database path: %w", err)
+	}
+	if err := config.EnsurePrivateStateDir(path); err != nil {
+		return nil, err
 	}
 
 	dsn := sqlitecfg.DSN(path)

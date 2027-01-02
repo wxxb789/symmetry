@@ -8,12 +8,13 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
 func TestEnrollmentSurvivesRestartWithoutTheToken(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	store := statetest.OpenAt(t, path)
 	saved := statetest.Enroll(t, store, controlURL)
 

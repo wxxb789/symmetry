@@ -514,7 +514,7 @@ function printPlan(options: SmokeOptions, tlsMode: string): void {
       "[dry-run] verify /api/v2/auth/config and /portal\n" +
       `[dry-run] verify ${options.daemon} version is ${options.version} or ${options.version}-dev\n` +
       "[dry-run] print the browser PKCE click and wait for the owner\n" +
-      `[dry-run] run ${options.daemon} enroll --state <temp>/state.db --hostname live-entra-smoke-<8-hex> --control <origin>\n` +
+      `[dry-run] run ${options.daemon} enroll --state <temp>/state/state.db --hostname live-entra-smoke-<8-hex> --control <origin>\n` +
       `[dry-run] verify ${options.daemon} status and ${options.daemon} heartbeat\n` +
       "[dry-run] revoke only that enrolled instance through the running control release rpc and delete the state dir\n" +
       `[dry-run] print: ${tagCommand(options.version, null)}\n`,
@@ -582,7 +582,8 @@ async function main(): Promise<number> {
   await guideBrowserLogin(origin);
 
   const stateDir = mkdtempSync(join(tmpdir(), "symmetry-live-smoke-"));
-  const statePath = join(stateDir, "state.db");
+  // The daemon creates this subdirectory owner-only; a temp directory itself may grant others write access.
+  const statePath = join(stateDir, "state", "state.db");
   const hostname = `live-entra-smoke-${randomBytes(4).toString("hex")}`;
   process.stdout.write(`[smoke] throwaway daemon hostname ${hostname}\n`);
   const daemonEnv: NodeJS.ProcessEnv = {

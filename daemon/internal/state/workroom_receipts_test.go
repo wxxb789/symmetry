@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/testkit"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
@@ -39,7 +40,7 @@ func TestWorkroomCursorNeverMovesBackwards(t *testing.T) {
 
 func TestCommandReceiptBindsOneCommandAndKeepsItsTurn(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(testkit.PrivateTempDir(t), "private", "state.db")
 	store := statetest.OpenAt(t, path)
 	record := func(commandID, commandState, turnID string) bool {
 		t.Helper()
