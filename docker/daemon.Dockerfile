@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false \
     -ldflags="-s -w -buildid= -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
     -o /out/symmetryd ./cmd/symmetryd
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tini \
     && adduser -D -u 65532 symmetry \
