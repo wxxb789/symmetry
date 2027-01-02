@@ -158,7 +158,7 @@ defmodule SymmetryControl.Workrooms.BindTest do
              target_instance_id: Fixtures.enroll(world.user).id,
              candidate_oid: Fixtures.oid(),
              file_manifest_sha256: Fixtures.sha256("manifest"),
-             manifest: %{}
+             manifest: %{"entries" => [], "total_bytes" => 0}
            }) == {:error, :host_instance_mismatch}
 
     assert %{host_instance_id: nil, worktree_id: nil} = task(world)

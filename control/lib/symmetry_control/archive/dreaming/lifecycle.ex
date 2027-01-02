@@ -11,13 +11,13 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   import Ecto.Query
 
   alias SymmetryControl.Archive.Bounds
-  alias SymmetryControl.Archive.Dreaming
   alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.MemoryRevisionInput
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
 
   @spec approve(term(), binary(), map()) :: {:ok, map()} | {:error, atom()}
@@ -63,7 +63,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             current_revision_id: revision.id,
             state: "active",
             lock_version: note.lock_version + 1,
-            updated_at: Dreaming.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -106,7 +106,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           end
 
         Repo.update_all(from(n in MemoryNote, where: n.id == ^note.id),
-          set: [state: state, lock_version: note.lock_version + 1, updated_at: Dreaming.now()]
+          set: [state: state, lock_version: note.lock_version + 1, updated_at: Clock.now()]
         )
 
         %{
@@ -150,7 +150,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             state: "superseded",
             superseded_by_note_id: replacement.id,
             lock_version: note.lock_version + 1,
-            updated_at: Dreaming.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -205,7 +205,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             human_verified: true,
             is_quarantined: false,
             disposition: "approved",
-            inserted_at: Dreaming.now()
+            inserted_at: Clock.now()
           }
         ])
 
@@ -221,7 +221,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             current_revision_id: id,
             state: "active",
             lock_version: note.lock_version + 1,
-            updated_at: Dreaming.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -247,7 +247,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             on: r.id == n.current_revision_id,
             where:
               n.project_id in ^project_ids and n.state in ["active", "proposed_conflict"] and
-                not r.is_quarantined and r.disposition != "rejected",
+                not r.is_quarantined and r.disposition in ["proposed", "approved"],
             order_by: [desc: n.updated_at],
             limit: 100,
             select: %{

@@ -216,7 +216,7 @@ defmodule SymmetryControl.Portal.Workspace do
 
             Repo.update_all(
               from(t in "tasks", where: t.id == ^row.id),
-              set: [state: next_state, lock_version: next_version, updated_at: DateTime.utc_now()]
+              set: [state: next_state, lock_version: next_version, updated_at: Clock.now()]
             )
 
             %{"id" => task_id, "state" => next_state, "lock_version" => next_version}
@@ -374,7 +374,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp active_relays(nil), do: []
 
   defp active_relays(task_bin) do
-    now = DateTime.utc_now()
+    now = Clock.now()
 
     from(r in "worktree_relay_transfers",
       join: ti in "instances",
@@ -646,7 +646,7 @@ defmodule SymmetryControl.Portal.Workspace do
       query,
       [t, p],
       ilike(t.title, ^pattern) or
-        ilike(fragment("upper(coalesce(?, 'SYM')) || '-' || ?::text", p.slug, t.number), ^pattern)
+        ilike(fragment("upper(?) || '-' || ?::text", p.slug, t.number), ^pattern)
     )
   end
 
@@ -681,7 +681,7 @@ defmodule SymmetryControl.Portal.Workspace do
           base,
           [w, p, t],
           ilike(coalesce(t.title, ""), ^pattern) or
-            ilike(fragment("upper(coalesce(?, 'SYM')) || '-' || coalesce(?::text, '')", p.slug, t.number), ^pattern)
+            ilike(fragment("upper(?) || '-' || coalesce(?::text, '')", p.slug, t.number), ^pattern)
         )
       else
         base
@@ -711,7 +711,8 @@ defmodule SymmetryControl.Portal.Workspace do
   defp validate_title(title) when is_binary(title) do
     trimmed = String.trim(title)
 
-    if trimmed != "" and byte_size(trimmed) <= 240,
+    # Code points, as the request schema's maxLength counts them.
+    if trimmed != "" and length(String.codepoints(trimmed)) <= 240,
       do: {:ok, trimmed},
       else: {:error, {:invalid_field, "title", "invalid_title"}}
   end

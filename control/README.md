@@ -37,7 +37,16 @@ The schema is one baseline, split by domain under `priv/repo/migrations/`. There
 upgrade chain before 1.0 ([ADR 0006](../docs/adr/0006-pre-1-0-no-compatibility.md)): a
 schema change edits the baseline, and every existing database is then re-created with
 `mix ecto.reset` (`MIX_ENV=test mix ecto.reset` for the test database, which `mix test`
-only creates and migrates).
+creates and migrates when it is missing).
+
+`mix test` deletes every committed row in its database. It refuses a database whose name
+does not end in `_test` (plus the `MIX_TEST_PARTITION` number), so a `POSTGRES_DB` exported
+for development makes it fail. The test role must be a PostgreSQL superuser, because the
+cleanup sets `session_replication_role`.
+
+The baseline records a fingerprint of its migration sources in `schema_identity`. For a
+database with a different one, `SymmetryControl.Release.migrate()` refuses to run and
+`/healthz/ready` returns `503`: drop and re-create the database.
 
 The endpoint listens on `http://127.0.0.1:4000`. `/portal` serves the built Solid shell
 and `/api/v2/*` exposes the v2 API.

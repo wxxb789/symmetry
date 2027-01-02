@@ -1,0 +1,17 @@
+{
+  "candidate_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "file_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target_instance_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "manifest": {
+    "entries": [
+      {
+        "path": "README.md",
+        "mode": "100644",
+        "blob_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 12,
+        "executable": true
+      }
+    ],
+    "total_bytes": 12
+  }
+}

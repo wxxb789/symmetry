@@ -83,14 +83,16 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
       setLoadedRevisions({});
       setRevisionsCursor({});
       setLoadingRevisions({});
-      const openIds = Object.entries(historyOpen())
-        .filter(([, isOpen]) => isOpen)
-        .map(([id]) => id);
-      if (props.onLoadRevisions !== undefined) {
-        for (const noteId of openIds) {
-          void fetchHistoryPage(noteId, null, false);
+      untrack(() => {
+        const openIds = Object.entries(historyOpen())
+          .filter(([, isOpen]) => isOpen)
+          .map(([id]) => id);
+        if (props.onLoadRevisions !== undefined) {
+          for (const noteId of openIds) {
+            void fetchHistoryPage(noteId, null, false);
+          }
         }
-      }
+      });
     },
   );
 

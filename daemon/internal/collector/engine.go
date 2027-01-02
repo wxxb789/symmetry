@@ -423,9 +423,6 @@ func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) (boo
 }
 
 func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (OutboxAuthVerdict, error) {
-	if stage.Auth.unbound() {
-		return OutboxAuthAllowed, nil
-	}
 	return e.authority.VerifyOutbox(ctx, stage.Auth)
 }
 
@@ -434,9 +431,6 @@ func (e *Engine) reauthorizeStageOnRediscovery(
 	ref SourceRef,
 	stage OutboxStage,
 ) (OutboxAuthVerdict, error) {
-	if stage.Auth.unbound() {
-		return OutboxAuthAllowed, nil
-	}
 	return e.authority.VerifyUnpinnedRediscovery(ctx, ref, stage.Auth)
 }
 

@@ -6,7 +6,7 @@ defmodule SymmetryControlWeb.ChannelCase do
       {:ok, reply, socket} = join_workroom(socket, room_id)
 
   Users connect with `ws_grant/1`; run tokens need `%{"run_id" => id}` params.
-  `Clock.put_test_time/1` does not reach channel processes.
+  Channel processes read the test's `Clock` through `$callers`.
   """
 
   import Phoenix.ChannelTest

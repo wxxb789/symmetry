@@ -32,7 +32,6 @@ import "./models/gdd/gdd-control-action.tsp";
 import "./models/gdd/gdd-intent-admit.tsp";
 import "./models/gdd/gdd-intent-create.tsp";
 import "./models/gdd/gdd-publication-result.tsp";
-import "./models/gdd/gdd-stage-intent.tsp";
 import "./models/gdd/pr-review-packet.tsp";
 import "./models/gdd/pr-review-result.tsp";
 import "./models/gdd/pr-review-submission.tsp";

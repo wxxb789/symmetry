@@ -98,6 +98,35 @@ func TestReEnrollDefaultsToThePersistedControl(t *testing.T) {
 	}
 }
 
+func TestReEnrollKeepsPersistedValuesUnlessFlagsReplaceThem(t *testing.T) {
+	t.Parallel()
+	persisted := &state.Enrollment{InstanceID: "old-id", InstanceKind: "automation", ControlURL: "https://old.example"}
+	yes, no := true, false
+	for name, test := range map[string]struct {
+		existing         *state.Enrollment
+		instanceID       string
+		automation       *bool
+		control          string
+		wantID, wantKind string
+		wantControl      string
+	}{
+		"no flags":             {persisted, "", nil, "", "old-id", "automation", "https://old.example"},
+		"every flag":           {persisted, "new-id", &no, "https://new.example", "new-id", "member", "https://new.example"},
+		"member to automation": {&state.Enrollment{InstanceID: "old-id", InstanceKind: "member"}, "", &yes, "", "old-id", "automation", ""},
+		"no persisted kind":    {&state.Enrollment{InstanceID: "old-id"}, "", nil, "", "old-id", "member", ""},
+		"no local id":          {nil, " new-id ", nil, "", "new-id", "member", ""},
+	} {
+		id, kind, control, err := reEnrollDefaults(test.existing, test.instanceID, test.automation, test.control)
+		got := [3]string{id, kind, control}
+		if want := [3]string{test.wantID, test.wantKind, test.wantControl}; err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if _, _, _, err := reEnrollDefaults(nil, "", nil, ""); err == nil {
+		t.Error("re-enroll without any instance identity was accepted")
+	}
+}
+
 func TestMachineFingerprintIsStableAndWireSafe(t *testing.T) {
 	t.Parallel()
 	first := machineFingerprint("host name/é", "windows", "amd64")
@@ -114,11 +143,7 @@ func TestStatusReportsAStrandedWriter(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	const worktreeID, runID = "stranded-worktree", "0193ad10-0000-7000-8000-0000000000b9"
-	if err := store.RegisterWorktree(ctx, state.Worktree{
-		WorktreeID: worktreeID, Toplevel: dir, GitDir: dir, GitDirFSID: "git-dir", ToplevelFSID: "toplevel",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	statetest.RegisterSyntheticWorktree(t, store, worktreeID, dir)
 	journal := statetest.AdmitWriter(t, store, state.AdmissionJournal{WorktreeID: worktreeID}, runID)
 	if err := store.SetWriterLaunch(ctx, worktreeID, runID, journal.ClaimID, true); err != nil {
 		t.Fatal(err)

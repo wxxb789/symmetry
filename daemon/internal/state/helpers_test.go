@@ -62,9 +62,8 @@ func stopOf(admission state.AdmissionJournal) state.WorktreeRelease {
 // launchAndStop takes an admitted writer through launch to a journaled stop.
 func launchAndStop(t testing.TB, store *state.Store, admission state.AdmissionJournal) state.WorktreeRelease {
 	t.Helper()
-	must(t, store.SetWriterLaunch(ctx, admission.WorktreeID, admission.RunID, admission.ClaimID, true))
 	release := stopOf(admission)
-	must(t, store.RecordWriterStop(ctx, release))
+	statetest.StopWriter(t, store, release)
 	return release
 }
 

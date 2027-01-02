@@ -84,10 +84,11 @@ defmodule SymmetryControl.Archive.Dreaming.ClaimTest do
   test "an expired lease is taken over by a new attempt that leaves the old one intact",
        %{world: world} do
     ArchiveWorld.session!(world, ["x"])
+    World.freeze!()
     {:ok, first} = claim(world)
     attempt = row!("dream_claim_attempts", claim_attempt_id: first.attempt_id)
     inputs = rows("dream_attempt_inputs", claim_attempt_id: first.attempt_id)
-    update!("dream_batch_claims", [id: first.claim_id], lease_expires_at: DateTime.shift(DateTime.utc_now(), minute: -1))
+    World.advance!(86_400)
 
     assert {:ok, second} = claim(world, "other")
     assert second.claim_id == first.claim_id

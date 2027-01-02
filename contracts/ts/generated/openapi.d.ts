@@ -2600,16 +2600,16 @@ export type components = {
             readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
             readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
             readonly bundle_revision_id: components["schemas"]["Uuid"];
-            readonly check_policy_sha256: string;
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
             /** Format: int64 */
             readonly contract_rev: number;
-            readonly destination?: Record<string, never> | null;
-            readonly human_grant?: Record<string, never> | null;
-            readonly id: string;
-            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
+            readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
+            readonly id: components["schemas"]["Uuid"];
+            readonly isolated_vcs_credential_fingerprint?: components["schemas"]["Sha256Hex"] | null;
             readonly isolated_vcs_custody_verified?: boolean;
             readonly isolated_vcs_principal?: string | null;
-            readonly isolated_vcs_provider?: string | null;
+            readonly isolated_vcs_provider?: ("github" | "azure_devops") | null;
             /** Format: int64 */
             readonly mode_generation: number;
             readonly remote_receipt?: Record<string, never> | null;
@@ -2617,7 +2617,8 @@ export type components = {
             readonly schema_version: "symmetry.v2.gdd_stage_intent";
             /** @enum {string} */
             readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
             readonly subject_commit_oid: components["schemas"]["GitOid"];
             readonly task_id: components["schemas"]["Uuid"];
         };
@@ -2639,16 +2640,16 @@ export type components = {
             readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
             readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
             readonly bundle_revision_id: components["schemas"]["Uuid"];
-            readonly check_policy_sha256: string;
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
             /** Format: int64 */
             readonly contract_rev: number;
-            readonly destination?: Record<string, never> | null;
-            readonly human_grant?: Record<string, never> | null;
-            readonly id: string;
-            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
+            readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
+            readonly id: components["schemas"]["Uuid"];
+            readonly isolated_vcs_credential_fingerprint?: components["schemas"]["Sha256Hex"] | null;
             readonly isolated_vcs_custody_verified?: boolean;
             readonly isolated_vcs_principal?: string | null;
-            readonly isolated_vcs_provider?: string | null;
+            readonly isolated_vcs_provider?: ("github" | "azure_devops") | null;
             /** Format: int64 */
             readonly mode_generation: number;
             /** @enum {string} */
@@ -2658,7 +2659,8 @@ export type components = {
             readonly schema_version: "symmetry.v2.gdd_stage_intent";
             /** @enum {string} */
             readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
             readonly subject_commit_oid: components["schemas"]["GitOid"];
             readonly task_id: components["schemas"]["Uuid"];
         };
@@ -2761,42 +2763,12 @@ export type components = {
             readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
             readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
             readonly bundle_revision_id: components["schemas"]["Uuid"];
-            readonly check_policy_sha256: string;
-            /** Format: int64 */
-            readonly contract_rev: number;
-            readonly destination?: Record<string, never> | null;
-            readonly human_grant?: Record<string, never> | null;
-            readonly id: string;
-            readonly isolated_vcs_credential_fingerprint?: string | null;
-            readonly isolated_vcs_custody_verified?: boolean;
-            readonly isolated_vcs_principal?: string | null;
-            readonly isolated_vcs_provider?: string | null;
-            /** Format: int64 */
-            readonly mode_generation: number;
-            /** @enum {string} */
-            readonly outcome: "created" | "replayed" | "accepted";
-            readonly remote_receipt?: Record<string, never> | null;
-            /** @enum {string} */
-            readonly schema_version: "symmetry.v2.gdd_stage_intent";
-            /** @enum {string} */
-            readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
-            readonly state: string;
-            readonly subject_commit_oid: components["schemas"]["GitOid"];
-            readonly task_id: components["schemas"]["Uuid"];
-        };
-        readonly GddStageIntent: {
-            readonly action_key: string;
-            /** @enum {string} */
-            readonly admission_disposition?: "fresh" | "replay_readback_only";
-            readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
-            readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
-            readonly bundle_revision_id?: components["schemas"]["Uuid"];
             readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
             /** Format: int64 */
             readonly contract_rev: number;
             readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
             readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
-            readonly id?: components["schemas"]["Uuid"];
+            readonly id: components["schemas"]["Uuid"];
             readonly isolated_vcs_credential_fingerprint?: components["schemas"]["Sha256Hex"] | null;
             readonly isolated_vcs_custody_verified?: boolean;
             readonly isolated_vcs_principal?: string | null;
@@ -2804,8 +2776,8 @@ export type components = {
             /** Format: int64 */
             readonly mode_generation: number;
             /** @enum {string} */
-            readonly outcome?: "created" | "replayed" | "accepted";
-            readonly remote_receipt?: unknown | null;
+            readonly outcome: "created" | "replayed" | "accepted";
+            readonly remote_receipt?: Record<string, never> | null;
             /** @enum {string} */
             readonly schema_version: "symmetry.v2.gdd_stage_intent";
             /** @enum {string} */
@@ -2893,16 +2865,16 @@ export type components = {
             readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
             readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
             readonly bundle_revision_id: components["schemas"]["Uuid"];
-            readonly check_policy_sha256: string;
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
             /** Format: int64 */
             readonly contract_rev: number;
-            readonly destination?: Record<string, never> | null;
-            readonly human_grant?: Record<string, never> | null;
-            readonly id: string;
-            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
+            readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
+            readonly id: components["schemas"]["Uuid"];
+            readonly isolated_vcs_credential_fingerprint?: components["schemas"]["Sha256Hex"] | null;
             readonly isolated_vcs_custody_verified?: boolean;
             readonly isolated_vcs_principal?: string | null;
-            readonly isolated_vcs_provider?: string | null;
+            readonly isolated_vcs_provider?: ("github" | "azure_devops") | null;
             /** Format: int64 */
             readonly mode_generation: number;
             readonly remote_receipt?: Record<string, never> | null;
@@ -2910,7 +2882,8 @@ export type components = {
             readonly schema_version: "symmetry.v2.gdd_stage_intent";
             /** @enum {string} */
             readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
             readonly subject_commit_oid: components["schemas"]["GitOid"];
             readonly task_id: components["schemas"]["Uuid"];
         };
@@ -3634,26 +3607,6 @@ export type components = {
             readonly thread_id?: components["schemas"]["Uuid"];
         };
         readonly ProtocolVersion: string;
-        readonly PrReviewAdmitReceipt: {
-            readonly action_key: string;
-            /** @enum {string} */
-            readonly admission_disposition: "fresh" | "replay_readback_only";
-            readonly body_markdown: string;
-            readonly commit_oid: components["schemas"]["LooseGitOid"];
-            readonly event?: string | null;
-            readonly expected_actor?: string | null;
-            readonly iteration_id: string | null;
-            readonly organization: string | null;
-            /** Format: int64 */
-            readonly pr_number: number;
-            readonly project: string | null;
-            readonly provider: string;
-            readonly repository: string;
-            readonly repository_id?: string | null;
-            readonly request_id: components["schemas"]["Uuid"];
-            readonly schema_version: string;
-            readonly task_id: components["schemas"]["Uuid"];
-        };
         readonly PrReviewAdmitRequest: {
             readonly attempt_id?: string;
         };
@@ -6427,7 +6380,7 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["PrReviewAdmitReceipt"];
+                    readonly "application/json": components["schemas"]["PrReviewSubmission"];
                 };
             };
         };

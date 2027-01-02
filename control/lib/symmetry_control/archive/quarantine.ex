@@ -22,12 +22,12 @@ defmodule SymmetryControl.Archive.Quarantine do
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Clock
-  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
 
-  require Fence
+  require Lease
 
   @type result :: {:ok, map()} | {:error, :forbidden | :project_not_found | :invalid}
 
@@ -689,7 +689,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     else
       locked_leases =
         from(l in "leases",
-          where: l.run_id in ^run_uuids and Fence.live_lease_where(l.expires_at, ^now),
+          where: l.run_id in ^run_uuids and Lease.live_lease_where(l.expires_at, ^now),
           order_by: [asc: l.run_id],
           select: %{run_id: l.run_id},
           lock: "FOR UPDATE"

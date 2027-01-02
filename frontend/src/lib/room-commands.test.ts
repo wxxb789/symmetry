@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { createRoot, flush } from "solid-js";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { ApiResult } from "./api.ts";
 import type { PlanItem } from "./contract.ts";
-import { createLiveWorkroom, type RoomInbox } from "./live-workroom.ts";
-import { createTestRoom, type TestRoom, type TestRoomOptions } from "../test-support/room.ts";
+import { createLiveWorkroom, type LiveWorkroomOptions, type RoomInbox } from "./live-workroom.ts";
+import { stubDocument } from "../test-support/browser-globals.ts";
+import { createNodeRoom, type TestRoom, type TestRoomOptions } from "../test-support/room.ts";
 import { contract, message, snapshot, stateUpdate, uuid, WORKROOM_ID, type RoomOptions } from "../test-support/wire.ts";
 import { FIXTURE_WRITER_RUN } from "../workroom/fixture-data.ts";
 
@@ -20,7 +22,7 @@ const claim = (owner: string) => ({
 
 /** A live room at seq 0 whose driver is projected at revision 3 and whose writer run holds the worktree. */
 async function liveRoom(options: TestRoomOptions = {}): Promise<TestRoom> {
-  const test = createTestRoom(options);
+  const test = createNodeRoom(options);
   await Promise.resolve();
   return test;
 }
@@ -121,7 +123,7 @@ describe("routing and fences", () => {
   });
 
   it("sends no driver or switch command while the driver is unprojected", () => {
-    const { room, sent } = createTestRoom({ serve: "manual" });
+    const { room, sent } = createNodeRoom({ serve: "manual" });
     expect(room.commands.driverRevision()).toBeNull();
     room.commands.takeDriver();
     room.commands.pauseTakeover();
@@ -271,7 +273,7 @@ describe("outcomes", () => {
   });
 
   it("pulls a snapshot that removes the body once a redaction receipt raises the version", async () => {
-    const test = createTestRoom({ serve: "manual" });
+    const test = createNodeRoom({ serve: "manual" });
     const { room, sent } = test;
     room.server.joined(snapshot({ roomSeq: 1, events: [message(1, "leaked secret")] }));
     room.commands.redactEvent(1);
@@ -364,7 +366,8 @@ describe("outcomes", () => {
   it("refuses driver and switch commands locally while the task is unknown", () => {
     let pushedOrPosted = 0;
     let inbox!: RoomInbox;
-    const room = createLiveWorkroom({
+    stubDocument();
+    const options: LiveWorkroomOptions = {
       workroomId: WORKROOM_ID,
       scheduleFrame: () => undefined,
       transport: (reports) => {
@@ -379,11 +382,16 @@ describe("outcomes", () => {
           close: () => undefined,
         };
       },
+    };
+    const room = createRoot((dispose) => {
+      onTestFinished(dispose);
+      return createLiveWorkroom(options);
     });
     inbox.joined(snapshot({ worktree_claim: claim(FIXTURE_WRITER_RUN) }));
     room.commands.takeDriver();
     room.commands.pauseTakeover();
     room.commands.switchAgent("omp");
+    flush();
     expect(room.view.commands().map((command) => command.reason)).toEqual(["invalid_param", "invalid_param", "invalid_param"]);
     expect(pushedOrPosted).toBe(0);
   });

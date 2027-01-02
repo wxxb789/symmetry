@@ -25,9 +25,16 @@ const checks: Check[] = [
   commandCheck({ id: "control.deps", title: "mix deps.get", group: "control", steps: [MIX_DEPS] }),
   commandCheck({
     id: "control.compile",
-    title: "mix compile --warnings-as-errors",
+    title: "mix compile --warnings-as-errors; no compile-connected cycles",
     group: "control",
-    steps: [{ label: "control compile", command: "mix", args: ["compile", "--warnings-as-errors"], cwd: "control", timeoutMs: 900000 }],
+    steps: [
+      { label: "control compile", command: "mix", args: ["compile", "--warnings-as-errors"], cwd: "control", timeoutMs: 900000 },
+      {
+        label: "no compile-connected cycles", command: "mix",
+        args: ["xref", "graph", "--format", "cycles", "--label", "compile-connected", "--fail-above", "0"],
+        cwd: "control", timeoutMs: 300000,
+      },
+    ],
   }),
   commandCheck({
     id: "control.db-baseline",

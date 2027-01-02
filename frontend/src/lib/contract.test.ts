@@ -235,6 +235,10 @@ describe("inbox links", () => {
   });
 });
 
+it("rejects inbox links when there is no page origin to resolve them against", () => {
+  expect(accepts(InboxResponse, inbox([item("/portal/%2e%2e/api")]))).toBe(false);
+});
+
 const hit = {
   turn_id: uuid(40),
   session_id: uuid(200),

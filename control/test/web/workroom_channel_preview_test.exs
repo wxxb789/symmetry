@@ -30,7 +30,7 @@ defmodule SymmetryControlWeb.WorkroomChannelPreviewTest do
     }
   end
 
-  # The test clock is per process, so it is set from inside the channel.
+  # The clock is set inside the channel, so only the channel's time moves.
   defp set_channel_clock(channel, run, boundary) do
     :sys.replace_state(channel.channel_pid, fn socket ->
       World.travel!(run, boundary)

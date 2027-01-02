@@ -325,6 +325,48 @@ func TestCollectLoopRescansOnHintsAndTicksUntilCancelled(t *testing.T) {
 	}
 }
 
+func TestCollectLoopKeepsStagingWhileAnUploadIsStalled(t *testing.T) {
+	t.Parallel()
+	f := newCollectorFixture(t)
+	f.transcript(t, f.root, "native-9", "stalls in flight")
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	f.onIngest(func(batch collector.ArchiveIngestRequest) (int, []byte) {
+		entered <- struct{}{}
+		<-release
+		return f.accept(batch)
+	})
+	store, err := openCollectorStore(f.rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := f.options()
+	opts.RescanInterval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runCollectLoop(ctx, f.rt, opts, io.Discard) }()
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	<-entered
+
+	f.transcript(t, f.root, "native-10", "appeared during the stall")
+
+	// The Control client abandons a request after 30 s, which would end the
+	// stall and let an inline upload pass, so the wait must be shorter.
+	eventuallyWithin(t, 15*time.Second, "the second transcript to be staged", func() bool {
+		stages, err := store.ListOutbox(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(stages) == 2
+	})
+}
+
 func TestServeRuntimeReturnsOnlyAfterTheCollectorExits(t *testing.T) {
 	t.Parallel()
 	f := newCollectorFixture(t)

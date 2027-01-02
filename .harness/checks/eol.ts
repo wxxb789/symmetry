@@ -1,7 +1,8 @@
 import { assertOk } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
 
-const ALLOWED: Record<string, true> = { "i/lf": true, "i/-text": true };
+// `i/none` is an entry without any line ending (an empty file, one unterminated line, intent-to-add).
+const ALLOWED: Record<string, true> = { "i/lf": true, "i/-text": true, "i/none": true };
 
 export interface EolViolation {
   file: string;

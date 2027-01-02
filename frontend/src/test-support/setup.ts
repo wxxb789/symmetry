@@ -10,10 +10,4 @@ afterEach(() => {
   resetArchiveInvalidationBusForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  // Node has no page storage (and warns when its experimental global is touched).
-  if (typeof document !== "undefined") {
-    localStorage.clear();
-    sessionStorage.clear();
-  }
 });

@@ -18,6 +18,13 @@ test("the checked-in traces are exactly the declared witnesses and use the decla
   }
 });
 
+test("every declared action is replayed by some witness trace", () => {
+  const traced = Object.keys(gate.witnesses).flatMap((witness) =>
+    json(`traces/${witness}.tlc.json`).counterexample.action.map(([, action]: [unknown, { name: string }]) => action.name),
+  );
+  assert.deepEqual([...new Set(traced)].sort(), Object.keys(gate.actions).sort());
+});
+
 test("a trace outside the vocabulary or with other rejections fails", () => {
   const actions = { clock_w: "advance_clock" };
   const trace = (name: string, stepAction: string, error: string) => ({

@@ -9,6 +9,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   """
 
   alias SymmetryControl.Accounts.EntraJwks
+  alias SymmetryControl.Clock
   alias SymmetryControl.Settings
 
   require Logger
@@ -127,7 +128,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   defp audience(_claims), do: {:error, :audience_mismatch}
 
   defp lifetime(claims) do
-    now = System.system_time(:second)
+    now = DateTime.to_unix(Clock.now())
     skew = Settings.clock_skew_seconds()
 
     with :ok <- expire(claims["exp"], now, skew),

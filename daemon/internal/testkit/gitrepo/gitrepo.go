@@ -121,13 +121,17 @@ func build(objectFormat string) (map[string][]byte, error) {
 		return nil, err
 	}
 	// The identity and checkout settings are repository-local so that git run by
-	// the code under test behaves the same as git run by the helpers.
+	// the code under test behaves the same as git run by the helpers. Automatic
+	// maintenance is off: a commit would otherwise start a detached maintenance
+	// process whose lock files appear and vanish while the template is read.
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "main", "--template=", "--object-format=" + objectFormat},
 		{"config", "user.name", "Symmetry Test"},
 		{"config", "user.email", "test@example.invalid"},
 		{"config", "core.autocrlf", "false"},
 		{"config", "commit.gpgsign", "false"},
+		{"config", "maintenance.auto", "false"},
+		{"config", "gc.auto", "0"},
 		{"add", "-A"},
 		{"commit", "-q", "-m", "initial"},
 	} {

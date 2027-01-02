@@ -375,9 +375,10 @@ See the [design decisions](docs/design/README.md),
 - **Execution daemon** — native **Linux** and **Windows**, verified in CI. Release
   archives also include **darwin/arm64**, but native macOS daemon acceptance is not yet
   verified; treat macOS as unsupported until it is. FreeBSD is unsupported.
-- **Requirements** — Linux execution requires `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9 or
-  later, permitted by the host security policy). The daemon checks this capability
-  before launch and fails closed without numeric-PID fallback.
+- **Requirements** — on Linux each supervised tree is a process group, signalled and
+  probed by its numeric group ID. PID 1 must reap orphans: in a container use
+  `docker run --init` or tini (the published daemon image does). Otherwise killed
+  grandchildren stay zombies and the daemon reports the tree as still running.
 - **Time** — execution machines must synchronize with NTP. Clock skew beyond the lease
   safety margin is reported as a diagnostic warning.
 

@@ -8615,3 +8615,12 @@ fixed in that PR; the unmodified head is unaffected by it.
       `scripts/ci/test-linux-v2-evidence.py`. Reference:
       `findings/rf-acc-pi-carrier-c1-opus-review-4.md` (state-dir relative), Sol round 4 —
       SHIP-WITH-NITS with this item frozen-nonblocking.
+
+## Follow-ups from the 2027-01-01 leftover audit
+
+Moved on 2027-01-02 from branch `fix/refactor-followups`.
+
+- [x] L193(c): a supervised exit with no OS stop proof (`Run.Supervise` returning
+      `ErrWorktreeReleaseNotProven` while keeping the lock) has no direct test; it needs a
+      stop-failure seam in `supervise` or `proc`. Closed: `TestExitWithoutAStopProofKeepsTheLock`
+      (`daemon/internal/execution/supervised_run_test.go`) covers it.

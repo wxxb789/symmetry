@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contractfake"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit/controltest"
 )
 
 func (p *plane) serveHeartbeat(reconcile ...map[string]any) {
@@ -70,4 +74,42 @@ func TestOneSyncTickReplaysReleasesOnce(t *testing.T) {
 	if got := len(f.Calls("/worktree-claims/release")); got != 1 {
 		t.Fatalf("release attempts in one tick = %d, want 1", got)
 	}
+}
+
+func TestSyncTickDeliversPastAnUnresolvedReceipt(t *testing.T) {
+	t.Parallel()
+	p := newPlane(t)
+	p.HandleJSON("GET", "/api/v2/gdd/stage-requests/pending", "", 200, map[string]any{"requests": []any{}})
+	p.HandleJSON("GET", "/api/v2/gdd/intents/pending", "", 200, map[string]any{"intents": []any{}})
+	unavailable, runID := newUUID(), newUUID()
+	p.onTerminal(func(request contractfake.Request) controltest.Reply {
+		if strings.Contains(request.Path, unavailable) {
+			return controltest.Reply{Status: 503}
+		}
+		return acceptTerminal(request)
+	})
+	rt := p.newRuntime("member")
+	if _, err := rt.outbox().Journal(testContext(t), terminalReceipt(t, unavailable), terminalReceipt(t, runID)); err != nil {
+		t.Fatal(err)
+	}
+
+	pollAutomationTick(testContext(t), rt, defaultAutomationDeps(rt))
+
+	if got := len(p.Calls("/runs/" + runID + "/terminal/")); got != 1 {
+		t.Fatalf("later receipt deliveries = %d, want 1", got)
+	}
+}
+
+// terminalReceipt is a contract-valid successful terminal of runID.
+func terminalReceipt(t testing.TB, runID string) outbox.Message {
+	t.Helper()
+	transitionID := "transition-" + runID
+	body, err := json.Marshal(map[string]any{
+		"schema_version": "symmetry.v2.terminal_transition", "claim_id": newUUID(),
+		"transition_id": transitionID, "state": "succeeded",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return outbox.Terminal(runID, transitionID, body)
 }

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import { Icon } from "../shell/icons.tsx";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "./popover.tsx";
 
@@ -84,11 +84,11 @@ export function SelectPopover(props: {
         rafHandle = undefined;
       }
       if (!isOpen) return;
-      const list = items();
+      const list = untrack(items);
       if (list.length === 0) return;
       const target = pendingOpenTarget ?? "selected";
       pendingOpenTarget = null;
-      const initial = target === "first" ? 0 : target === "last" ? list.length - 1 : selectedIndex();
+      const initial = target === "first" ? 0 : target === "last" ? list.length - 1 : untrack(selectedIndex);
       setHighlightedIndex(initial);
       rafHandle = requestAnimationFrame(() => {
         rafHandle = undefined;

@@ -48,6 +48,18 @@ defmodule SymmetryControlWeb.PrReviewDiscoveryTest do
              token |> as() |> json_post("/api/v2/pr-reviews/#{request.id}/admit", %{}) |> json_response(200)
   end
 
+  test "an Azure admit over HTTP answers with the integer reviewed iteration" do
+    world = new("azure_devops")
+    request = ready!(world)
+    update!("pr_review_requests", [id: request.id], reviewed_iteration_id: 4)
+
+    assert %{"provider" => "azure_devops", "iteration_id" => 4} =
+             world.poster.token
+             |> as()
+             |> json_post("/api/v2/pr-reviews/#{request.id}/admit", %{})
+             |> json_response(200)
+  end
+
   test "at limit 1 the oldest wait goes first, so neither class starves; prefer picks one", %{world: world} do
     stuck = ready!(world, pr_number: 1)
     {:ok, _, :admitted} = PrReview.admit(stuck.id, world.poster.credential)

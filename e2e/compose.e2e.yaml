@@ -100,6 +100,8 @@ services:
     # control URL (`symmetryd` refuses plain http for non-loopback hosts) while still
     # resolving `login.microsoftonline.com` to the mock IdP on the e2e network.
     network_mode: "service:control"
+    # `sleep` does not reap orphans, so Docker's init runs as PID 1 (see .harness/README.md).
+    init: true
     entrypoint: ["/bin/sleep", "infinity"]
     depends_on:
       control:

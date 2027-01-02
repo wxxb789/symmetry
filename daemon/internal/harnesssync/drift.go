@@ -168,8 +168,8 @@ func readManagedFile(root *os.Root, relative string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return nil, false, fmt.Errorf("%w: refusing symlink %s", ErrUnsafePath, relative)
+	if specialEntry(info) {
+		return nil, false, fmt.Errorf("%w: refusing special file or link %s", ErrUnsafePath, relative)
 	}
 	if info.IsDir() {
 		return nil, false, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, relative)

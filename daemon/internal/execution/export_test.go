@@ -1,6 +1,11 @@
 package execution
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
+)
 
 // Replay bounds each receipt at 2s of wall clock, which real Git evidence
 // capture can exceed on a loaded Windows host. Tests of the bound itself run on
@@ -22,3 +27,8 @@ var ReleaseWriter = (*Engine).releaseWriter
 // MarkStarted stands in for Supervise in tests of what follows a journaled stop,
 // which then need no process and no Git checkout.
 func MarkStarted(r *Run) { r.started = true }
+
+// StubSupervise replaces the process supervisor of e.
+func StubSupervise(e *Engine, run func(context.Context, supervise.Plan) (supervise.Outcome, error)) {
+	e.superviseRun = run
+}

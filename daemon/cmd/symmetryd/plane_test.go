@@ -223,7 +223,12 @@ func testContext(t testing.TB) context.Context {
 // eventually polls a condition owned by another process or goroutine.
 func eventually(t testing.TB, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
+	eventuallyWithin(t, time.Minute, what, condition)
+}
+
+func eventuallyWithin(t testing.TB, limit time.Duration, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for !condition() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -362,6 +367,8 @@ type writerFixture struct {
 	repo    gitrepo.Repo
 	localID string
 	spec    *runSpec
+	// stdout is what the turn command printed.
+	stdout bytes.Buffer
 }
 
 func newRunFixture(t testing.TB, accessMode string) *writerFixture {

@@ -15,6 +15,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -341,7 +342,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     case Map.get(cache, key) do
       {last_seq, _entry_access, lease_expires_at} ->
-        if Fence.lease_live?(lease_expires_at, Clock.now()) do
+        if Lease.lease_live?(lease_expires_at, Clock.now()) do
           cond do
             chunk_seq <= last_seq ->
               {:dropped,

@@ -1,5 +1,6 @@
 import { PROTOCOL_VERSION } from "@symmetry/contracts/browser";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, flush } from "solid-js";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { LiveWorkroom } from "./live-workroom.ts";
 import { connectWorkroom, createPortalSocket, REJOIN_BACKOFF_MS, type ConnectWorkroomOptions } from "./workroom-socket.ts";
 import { stubBrowserGlobals } from "../test-support/browser-globals.ts";
@@ -11,12 +12,6 @@ const NOW = Date.parse("2026-12-10T10:00:00Z");
 const grant = (token: string, ttlMs = 3_600_000) => ({ token, expires_at: new Date(Date.now() + ttlMs).toISOString() });
 
 let server: FakePhoenix;
-/** Runs before the shared setup removes the browser globals that `dispose` needs. */
-const cleanups: (() => void)[] = [];
-
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
@@ -29,15 +24,23 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const joins = () => server.received.filter((sent) => sent.event === "phx_join");
 
+/** `connectWorkroom` under an owner, as the route component calls it; both end with the test. */
+function ownedRoom(options: ConnectWorkroomOptions): LiveWorkroom {
+  return createRoot((dispose) => {
+    const room = connectWorkroom(WORKROOM_ID, options);
+    onTestFinished(() => {
+      room.dispose();
+      dispose();
+    });
+    return room;
+  });
+}
+
 function connect(options: ConnectWorkroomOptions = {}): LiveWorkroom {
   const socket = createPortalSocket({ transport: server.transport });
   socket.connect();
-  const room = connectWorkroom(WORKROOM_ID, { socket, taskId: () => TASK_ID, ...options });
-  cleanups.push(() => {
-    room.dispose();
-    socket.disconnect();
-  });
-  return room;
+  onTestFinished(() => socket.disconnect());
+  return ownedRoom({ socket, taskId: () => TASK_ID, ...options });
 }
 
 /** The join after the initial one, which the test has already taken. */
@@ -204,7 +207,9 @@ describe("commands and history", () => {
     await server.next("phx_join");
     server.drop();
     await settle();
-    expect(room.commands.command(room.commands.postMessage("hello"))?.status).toBe("unknown");
+    const id = room.commands.postMessage("hello");
+    flush();
+    expect(room.commands.command(id)?.status).toBe("unknown");
   });
 
   it("reads history from just before the range up to its end", async () => {
@@ -265,8 +270,7 @@ describe("websocket grant", () => {
     server.install();
     const grants = [grant("first", 60_000), grant("second", 3_600_000)];
     const fetchGrant = vi.fn(() => Promise.resolve(grants.shift() ?? null));
-    const room = connectWorkroom(WORKROOM_ID, { fetchGrant, socketOptions: { transport: server.transport } });
-    cleanups.push(() => room.dispose());
+    const room = ownedRoom({ fetchGrant, socketOptions: { transport: server.transport } });
     expect(room.state()).toBe("connecting");
     expect(server.connections).toEqual([]);
     await reply(await server.next("phx_join"), wireSnapshot({ roomSeq: 3 }));
@@ -283,8 +287,7 @@ describe("websocket grant", () => {
 
   it("retries after backoff while no grant can be fetched", async () => {
     const fetchGrant = vi.fn(() => Promise.resolve(null));
-    const room = connectWorkroom(WORKROOM_ID, { fetchGrant, socketOptions: { transport: server.transport } });
-    cleanups.push(() => room.dispose());
+    const room = ownedRoom({ fetchGrant, socketOptions: { transport: server.transport } });
     await settle();
     expect(room.state()).toBe("offline");
     await advance(REJOIN_BACKOFF_MS[0]);

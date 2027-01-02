@@ -1770,7 +1770,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrReviewAdmitReceipt"
+                  "$ref": "#/components/schemas/PrReviewSubmission"
                 }
               }
             }
@@ -6617,7 +6617,7 @@
           "title": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 240
           },
           "default_agent_profile": {
             "type": "string",
@@ -8835,7 +8835,7 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "$ref": "#/components/schemas/Uuid"
           },
           "schema_version": {
             "type": "string",
@@ -8872,8 +8872,7 @@
             "maximum": 2147483647
           },
           "check_policy_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "bundle_revision_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -8900,14 +8899,12 @@
           },
           "action_key": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[A-Za-z0-9:_-]{8,256}$"
           },
           "destination": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentDestinationValue"
               },
               {
                 "type": "null"
@@ -8917,8 +8914,7 @@
           "human_grant": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentHumanGrantValue"
               },
               {
                 "type": "null"
@@ -8931,13 +8927,16 @@
           "isolated_vcs_provider": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "github",
+                  "azure_devops"
+                ]
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 64
+            ]
           },
           "isolated_vcs_principal": {
             "anyOf": [
@@ -8948,23 +8947,32 @@
                 "type": "null"
               }
             ],
-            "maxLength": 256
+            "maxLength": 255
           },
           "isolated_vcs_credential_fingerprint": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "pattern": "^([0-9a-f]{64}|)$"
+            ]
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "enum": [
+              "pending",
+              "dispatch_admitted",
+              "running",
+              "succeeded",
+              "already_issued",
+              "potentially_issued",
+              "aborted_before_send",
+              "failed",
+              "unknown_needs_readback",
+              "superseded"
+            ]
           },
           "remote_receipt": {
             "anyOf": [
@@ -8975,7 +8983,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "maxProperties": 64
           },
           "admission_disposition": {
             "type": "string",
@@ -9063,7 +9072,7 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "$ref": "#/components/schemas/Uuid"
           },
           "schema_version": {
             "type": "string",
@@ -9100,8 +9109,7 @@
             "maximum": 2147483647
           },
           "check_policy_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "bundle_revision_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -9128,14 +9136,12 @@
           },
           "action_key": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[A-Za-z0-9:_-]{8,256}$"
           },
           "destination": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentDestinationValue"
               },
               {
                 "type": "null"
@@ -9145,8 +9151,7 @@
           "human_grant": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentHumanGrantValue"
               },
               {
                 "type": "null"
@@ -9159,13 +9164,16 @@
           "isolated_vcs_provider": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "github",
+                  "azure_devops"
+                ]
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 64
+            ]
           },
           "isolated_vcs_principal": {
             "anyOf": [
@@ -9176,23 +9184,32 @@
                 "type": "null"
               }
             ],
-            "maxLength": 256
+            "maxLength": 255
           },
           "isolated_vcs_credential_fingerprint": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "pattern": "^([0-9a-f]{64}|)$"
+            ]
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "enum": [
+              "pending",
+              "dispatch_admitted",
+              "running",
+              "succeeded",
+              "already_issued",
+              "potentially_issued",
+              "aborted_before_send",
+              "failed",
+              "unknown_needs_readback",
+              "superseded"
+            ]
           },
           "remote_receipt": {
             "anyOf": [
@@ -9203,7 +9220,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "maxProperties": 64
           },
           "outcome": {
             "type": "string",
@@ -9744,7 +9762,7 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "$ref": "#/components/schemas/Uuid"
           },
           "schema_version": {
             "type": "string",
@@ -9781,176 +9799,6 @@
             "maximum": 2147483647
           },
           "check_policy_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "bundle_revision_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "admitted_instance_id": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "admitted_run_id": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "action_key": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "destination": {
-            "anyOf": [
-              {
-                "type": "object",
-                "unevaluatedProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "human_grant": {
-            "anyOf": [
-              {
-                "type": "object",
-                "unevaluatedProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "isolated_vcs_custody_verified": {
-            "type": "boolean"
-          },
-          "isolated_vcs_provider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 64
-          },
-          "isolated_vcs_principal": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "isolated_vcs_credential_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "pattern": "^([0-9a-f]{64}|)$"
-          },
-          "state": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "remote_receipt": {
-            "anyOf": [
-              {
-                "type": "object",
-                "unevaluatedProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "created",
-              "replayed",
-              "accepted"
-            ]
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "GddStageIntent": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "task_id",
-          "mode_generation",
-          "stage",
-          "subject_commit_oid",
-          "contract_rev",
-          "check_policy_sha256",
-          "action_key",
-          "state"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.gdd_stage_intent"
-            ]
-          },
-          "task_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "mode_generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "stage": {
-            "type": "string",
-            "enum": [
-              "implement",
-              "simplify",
-              "review",
-              "gates",
-              "publish"
-            ]
-          },
-          "subject_commit_oid": {
-            "$ref": "#/components/schemas/GitOid"
-          },
-          "contract_rev": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "check_policy_sha256": {
             "$ref": "#/components/schemas/Sha256Hex"
           },
           "bundle_revision_id": {
@@ -9979,21 +9827,6 @@
           "action_key": {
             "type": "string",
             "pattern": "^[A-Za-z0-9:_-]{8,256}$"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "created",
-              "replayed",
-              "accepted"
-            ]
-          },
-          "admission_disposition": {
-            "type": "string",
-            "enum": [
-              "fresh",
-              "replay_readback_only"
-            ]
           },
           "destination": {
             "anyOf": [
@@ -10070,12 +9903,23 @@
           },
           "remote_receipt": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
             ],
             "maxProperties": 64
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "created",
+              "replayed",
+              "accepted"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -10459,7 +10303,7 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "$ref": "#/components/schemas/Uuid"
           },
           "schema_version": {
             "type": "string",
@@ -10496,8 +10340,7 @@
             "maximum": 2147483647
           },
           "check_policy_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "bundle_revision_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -10524,14 +10367,12 @@
           },
           "action_key": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[A-Za-z0-9:_-]{8,256}$"
           },
           "destination": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentDestinationValue"
               },
               {
                 "type": "null"
@@ -10541,8 +10382,7 @@
           "human_grant": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/GddStageIntentHumanGrantValue"
               },
               {
                 "type": "null"
@@ -10555,13 +10395,16 @@
           "isolated_vcs_provider": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "github",
+                  "azure_devops"
+                ]
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 64
+            ]
           },
           "isolated_vcs_principal": {
             "anyOf": [
@@ -10572,23 +10415,32 @@
                 "type": "null"
               }
             ],
-            "maxLength": 256
+            "maxLength": 255
           },
           "isolated_vcs_credential_fingerprint": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "pattern": "^([0-9a-f]{64}|)$"
+            ]
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "enum": [
+              "pending",
+              "dispatch_admitted",
+              "running",
+              "succeeded",
+              "already_issued",
+              "potentially_issued",
+              "aborted_before_send",
+              "failed",
+              "unknown_needs_readback",
+              "superseded"
+            ]
           },
           "remote_receipt": {
             "anyOf": [
@@ -10599,7 +10451,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "maxProperties": 64
           }
         },
         "unevaluatedProperties": {
@@ -14505,134 +14358,6 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 255
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "PrReviewAdmitReceipt": {
-        "type": "object",
-        "required": [
-          "request_id",
-          "task_id",
-          "action_key",
-          "schema_version",
-          "provider",
-          "project",
-          "organization",
-          "repository",
-          "pr_number",
-          "commit_oid",
-          "iteration_id",
-          "body_markdown",
-          "admission_disposition"
-        ],
-        "properties": {
-          "request_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "task_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "action_key": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "schema_version": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          },
-          "project": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "organization": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "repository": {
-            "type": "string",
-            "maxLength": 256
-          },
-          "repository_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "pr_number": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 2147483647
-          },
-          "commit_oid": {
-            "$ref": "#/components/schemas/LooseGitOid"
-          },
-          "expected_actor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 512
-          },
-          "event": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 64
-          },
-          "iteration_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "body_markdown": {
-            "type": "string"
-          },
-          "admission_disposition": {
-            "type": "string",
-            "enum": [
-              "fresh",
-              "replay_readback_only"
-            ]
           }
         },
         "unevaluatedProperties": {

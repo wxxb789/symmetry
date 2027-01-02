@@ -21,7 +21,7 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Accounts.UserSession
   alias SymmetryControl.Clock
-  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Execution.Forfeit
   alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Repo
@@ -328,7 +328,7 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp enforce_proof_deadline!(claims) do
-    if System.system_time(:second) >= claims["exp"] + Settings.clock_skew_seconds() do
+    if DateTime.to_unix(now()) >= claims["exp"] + Settings.clock_skew_seconds() do
       Repo.rollback({:entra, :token_expired})
     end
   end
@@ -674,7 +674,7 @@ defmodule SymmetryControl.Accounts do
         kind: :run_token,
         record: %{run: run, lease: %{expires_at: expires_at, claim_id: claim_id}}
       }) do
-    run.current_generation == run.generation and claim_id == run.claim_id and Fence.lease_live?(expires_at, Clock.now())
+    run.current_generation == run.generation and claim_id == run.claim_id and Lease.lease_live?(expires_at, Clock.now())
   end
 
   def live_run_credential?(_credential), do: true
@@ -794,7 +794,7 @@ defmodule SymmetryControl.Accounts do
          {:ok, decoded} <- Base.url_decode64(payload, padding: false),
          [session_id, expires_at] <- String.split(decoded, ".", parts: 2),
          {expires_at, ""} <- Integer.parse(expires_at),
-         true <- System.system_time(:second) < expires_at,
+         true <- DateTime.to_unix(now()) < expires_at,
          %UserSession{} = session <- Repo.get(UserSession, session_id),
          :ok <- check_session(session),
          %User{} = user <- Repo.get(User, session.user_id),
@@ -948,5 +948,5 @@ defmodule SymmetryControl.Accounts do
 
   defp in_seconds(seconds), do: DateTime.shift(now(), second: seconds)
 
-  defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
+  defp now, do: Clock.now()
 end

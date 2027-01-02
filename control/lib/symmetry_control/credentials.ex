@@ -12,7 +12,7 @@ defmodule SymmetryControl.Credentials do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
   alias SymmetryControl.Credentials.TeamCredential
-  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Fence.Lease
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs.Run
 
@@ -119,7 +119,7 @@ defmodule SymmetryControl.Credentials do
               rev_id ->
                 Repo.update_all(
                   from(r in "runs", where: r.id == ^run.id and is_nil(r.bundle_revision_id)),
-                  set: [bundle_revision_id: rev_id, updated_at: DateTime.utc_now()]
+                  set: [bundle_revision_id: rev_id, updated_at: Clock.now()]
                 )
             end
           end
@@ -149,7 +149,7 @@ defmodule SymmetryControl.Credentials do
       )
 
     not is_nil(lease) and lease.claim_id == Ecto.UUID.dump!(claim_uuid) and
-      Fence.lease_live?(lease.expires_at, Clock.now())
+      Lease.lease_live?(lease.expires_at, Clock.now())
   end
 
   defp credential_row(team_id, name) do

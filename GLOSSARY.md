@@ -74,6 +74,10 @@ _Avoid_: Release record, stop row
 Control's verified record that an admitted writer Run never started a process tree. It may release matching **Occupancy** but is not a **Stop Proof**.
 _Avoid_: Empty stop proof, prelaunch release
 
+**Stranded Writer**:
+A writer launch with no live owner and no **Stop Fact**. The daemon cannot prove its process tree gone, so the **Writer Lock** stays held until an operator forfeits the instance and resets the daemon state.
+_Avoid_: Stale lock, orphaned claim
+
 **Stop Proof**:
 OS-verified confirmation (`WaitStopped` via Windows Job Objects or POSIX process-group sweep) that a supervised CLI process tree has terminated with zero surviving descendants.
 _Avoid_: Exit code, turn completion, WaitTurn

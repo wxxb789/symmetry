@@ -1,4 +1,5 @@
 {
+  "id": "0193ad10-0000-7000-8000-000000000003",
   "schema_version": "symmetry.v2.gdd_stage_intent",
   "task_id": "0193ad10-0000-7000-8000-000000000001",
   "mode_generation": 2,
@@ -8,6 +9,5 @@
   "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "bundle_revision_id": "0193ad10-0000-7000-8000-000000000002",
   "action_key": "gdd:stage:review:5f3d9c2a",
-  "state": "pending",
-  "isolated_vcs_credential_fingerprint": "SHA256:abc"
+  "state": "pending"
 }

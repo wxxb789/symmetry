@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 // ErrCCCMissing reports that the packaged local ccc binary is unavailable.
@@ -89,10 +91,16 @@ type ExecRunner struct{}
 // LookPath resolves the executable from PATH.
 func (ExecRunner) LookPath(name string) (string, error) { return exec.LookPath(name) }
 
-// Run executes the command in dir and returns stdout.
+// Run executes the command in dir and returns stdout. ccc loads the target CLI
+// in the worktree, so it gets no VCS publication credentials.
 func (ExecRunner) Run(ctx context.Context, dir, name string, args []string) ([]byte, error) {
+	env, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{})
+	if err != nil {
+		return nil, err
+	}
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir = dir
+	command.Env = env
 	output, err := command.Output()
 	if err != nil {
 		var exitErr *exec.ExitError

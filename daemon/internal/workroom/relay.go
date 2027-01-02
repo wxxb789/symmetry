@@ -38,9 +38,6 @@ type CommandOwnershipChecker func(runID string) bool
 // `unknown`, NEVER definite `rejected`) (P1-03).
 var ErrTransportUncertain = errors.New("command outcome uncertain after transport write")
 
-// CommandHandler executes one supervisory command.
-type CommandHandler func(ctx context.Context, command Command) error
-
 // CommandAcknowledger sends a durable command ack to control.
 type CommandAcknowledger func(ctx context.Context, command Command) error
 
@@ -106,7 +103,6 @@ type Relay struct {
 	workroomID     string
 	store          Store
 	sink           Sink
-	onCommand      CommandHandler
 	onCommandTurn  CommandResultHandler
 	ownsRun        CommandOwnershipChecker
 	runFence       func(runID string) (claimID string, ok bool)
@@ -479,7 +475,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 		return r.sendSettlementAck(ctx, command, existingState)
 	}
 
-	if r.onCommandTurn == nil && r.onCommand == nil {
+	if r.onCommandTurn == nil {
 		return errors.New("no command handler installed")
 	}
 
@@ -499,7 +495,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 
 	commandCtx, cancel := context.WithTimeout(ctx, r.commandTimeout)
 	defer cancel()
-	turnID, execErr := r.executeCommand(commandCtx, command)
+	turnID, execErr := r.onCommandTurn(commandCtx, command)
 	receiptState := "applied"
 	if execErr != nil {
 		receiptState = "rejected"
@@ -600,13 +596,6 @@ func (r *Relay) commandQuarantined(ctx context.Context, command Command) (bool, 
 		return MatchingQuarantinedEventID(command.Payload, ids...) != "", nil
 	}
 	return false, nil
-}
-
-func (r *Relay) executeCommand(commandCtx context.Context, command Command) (string, error) {
-	if r.onCommandTurn != nil {
-		return r.onCommandTurn(commandCtx, command)
-	}
-	return "", r.onCommand(commandCtx, command)
 }
 
 func (r *Relay) settleSteerCommand(ctx context.Context, command Command, outcome, turnID string) error {

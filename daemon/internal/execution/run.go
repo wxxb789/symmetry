@@ -102,7 +102,11 @@ func (r *Run) Supervise(ctx context.Context, process Process) (Exit, error) {
 	// Assume a child until the supervisor says otherwise, so an abnormal unwind
 	// can never settle a launching Run as never started.
 	r.started = true
-	outcome, runErr := supervise.Run(ctx, process.Plan)
+	superviseRun := supervise.Run
+	if r.engine.superviseRun != nil {
+		superviseRun = r.engine.superviseRun
+	}
+	outcome, runErr := superviseRun(ctx, process.Plan)
 	exit := Exit{Outcome: outcome}
 	r.started = runErr == nil || outcome.Pid != 0
 	if process.LeaseEndsAtExit {
@@ -135,7 +139,11 @@ func (r *Run) Supervise(ctx context.Context, process Process) (Exit, error) {
 		if stopErr != nil {
 			return exit, errors.Join(err, stopErr)
 		}
-		exit.Evidence, exit.EvidenceErr = r.engine.reconcileEvidence(cleanupCtx, &release)
+		// Capture has its own bound: it runs many Git processes, and what the
+		// Stop Proof journal spent must not shorten it.
+		captureCtx, cancelCapture := context.WithTimeout(context.WithoutCancel(ctx), evidenceBudget)
+		defer cancelCapture()
+		exit.Evidence, exit.EvidenceErr = r.engine.reconcileEvidence(captureCtx, &release)
 	}
 	return exit, err
 }
@@ -172,6 +180,9 @@ func (r *Run) recordStop(ctx context.Context, proof proc.StopProof, identity wor
 }
 
 const stopJournalAttempts = 4
+
+// evidenceBudget bounds the post-stop capture of a live writer.
+const evidenceBudget = 30 * time.Second
 
 // stopJournalBackoff grows linearly between attempts to journal one Stop Proof.
 var stopJournalBackoff = 100 * time.Millisecond

@@ -272,25 +272,20 @@ func TestProofMissingRetainsTheStageAndItsExactBytes(t *testing.T) {
 	}
 }
 
-type deniesEverything struct{ *switchableAuthority }
-
-func (deniesEverything) VerifyOutbox(context.Context, OutboxAuthRef) (OutboxAuthVerdict, error) {
-	return OutboxAuthRevoked, errors.New("must not be asked")
-}
-
-func TestUnboundStageReplaysWithoutAskingTheAuthority(t *testing.T) {
+// No binding, no upload: a stage that carries no replay authorization is put to
+// the authority like any other, never waved through.
+func TestStageWithoutBindingIsNotUploadedOnceRevoked(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	batch := small(t)
-	stage := OutboxStage{SourceID: "s", StageID: "id", Cursor: at("s", 1), Batches: []EncodedBatch{batch}}
+	stage := OutboxStage{SourceID: "s", StageID: "id", Cursor: at("s", 1), Batches: []EncodedBatch{small(t)}}
 	if err := r.store.StageOutbox(context.Background(), stage, 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	engine := r.engine(func(o *EngineOptions) { o.Authority = deniesEverything{r.auth} })
-	if err := engine.Flush(context.Background()); err != nil {
+	r.auth.revoke()
+	if err := r.engine().Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.uploader.acked) != 1 {
-		t.Fatal("unbound stage not replayed")
+	if len(r.uploader.acked) != 0 {
+		t.Fatal("unbound stage uploaded")
 	}
 }

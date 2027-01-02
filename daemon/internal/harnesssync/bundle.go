@@ -150,7 +150,11 @@ func verifyStagedBundle(root *os.Root, base string, revision BundleRevision) err
 }
 
 func verifyStagedBundleWithExtras(root *os.Root, base string, revision BundleRevision, allowedExtras map[string]struct{}) error {
-	encoded, err := root.ReadFile(path.Join(base, "manifest.json"))
+	manifest := path.Join(base, "manifest.json")
+	if info, err := root.Lstat(manifest); err == nil && specialEntry(info) {
+		return fmt.Errorf("%w: staged manifest is a special file or link", ErrBundleIntegrity)
+	}
+	encoded, err := root.ReadFile(manifest)
 	if err != nil {
 		return fmt.Errorf("%w: read staged manifest: %v", ErrBundleIntegrity, err)
 	}
@@ -180,8 +184,8 @@ func verifyStagedBundleWithExtras(root *os.Root, base string, revision BundleRev
 		if err != nil {
 			return fmt.Errorf("%w: staged file %s is missing: %v", ErrBundleIntegrity, name, err)
 		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: staged bundle contains symlink %s", ErrBundleIntegrity, name)
+		if specialEntry(info) {
+			return fmt.Errorf("%w: staged bundle contains special file or link %s", ErrBundleIntegrity, name)
 		}
 		if !modeEquivalent(file.Mode, info.Mode()) {
 			return fmt.Errorf("%w: staged mode mismatch at %s", ErrBundleIntegrity, name)
@@ -195,8 +199,8 @@ func verifyStagedBundleWithExtras(root *os.Root, base string, revision BundleRev
 		}
 	}
 	return walkTree(root, base, func(name string, info fs.FileInfo) error {
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: staged bundle contains symlink %s", ErrBundleIntegrity, name)
+		if specialEntry(info) {
+			return fmt.Errorf("%w: staged bundle contains special file or link %s", ErrBundleIntegrity, name)
 		}
 		if info.IsDir() {
 			return nil

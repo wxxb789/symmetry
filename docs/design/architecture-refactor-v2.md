@@ -29,9 +29,10 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 1. **Single Authoritative Source (`contracts/spec/*.tsp`)** ([ADR-0001](../adr/0001-typespec-protocol-seam.md)):
    - Authored in TypeSpec using `@typespec/compiler`, `@typespec/http`, `@typespec/openapi3`, and `@typespec/json-schema` (plus a thin, deterministic TypeScript emitter on Bun).
    - Models shared primitives once: `Uuid`, `Sha256Hex`, `GitOid`, `RunFence` (mandatory 6-tuple fields), `RoomEvent`, `RunCommand`, `ProtocolError<Code, Retry>`, `HarnessKind` (canonical `claude_code`, `codex`, `copilot`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity` — retiring `claude` alias).
+   - *Amendment (ADR-0006)*: the shared fence primitive is `RunFenceFields` (`claim_id` only; the full fence is in the [execution protocol](../../contracts/protocol.md)). There is no `RunCommand` or `ProtocolError` model: the spec carries `StopProof`, the `RunCommandFramePayload` channel frame, and `WireError` with `ErrorCode` and `RetryDisposition`.
    - Declares **every** HTTP operation (`/api/v2/*`, `/portal/api/*`, `/mcp/symmetry`, `/healthz*`) and **every** realtime channel topic/event (`workroom:*`, `fleet:*`, `session:*`) with: method/path or topic/event/direction, `credential_classes`, `idempotency` rule, `body_limit`, request/response/reply models, and closed error union.
    - Removes dead route `POST /api/v2/runs/:run_id/events`; classifies non-daemon routes explicitly by `producer` (`daemon`, `browser`, `mcp`, `webhook`) so zero orphan operations exist.
-   - Declares `protocol_version` (e.g. `"2.1"`) carried on `GET /api/v2/auth/config`, `POST /api/v2/instances/enroll`, `POST /api/v2/instances/:id/heartbeat`, and WS `phx_join`, plus `x-symmetry-protocol` header. Mismatches fail closed with an explicit upgrade error.
+   - Declares `protocol_version` (a semantic version such as `"2.3.0"`) carried on `GET /api/v2/auth/config`, `POST /api/v2/instances/enroll`, `POST /api/v2/instances/:id/heartbeat`, and WS `phx_join`, plus the `X-Symmetry-Protocol-Version` header. Mismatches fail closed with an explicit upgrade error.
 
 2. **Deterministic Compiled Artifacts (`contracts/generated/` + synced targets)**:
    - `openapi.json` (OpenAPI 3.1): standard lintable/browsable API description aligned 1:1 with JSON Schema Draft 2020-12.
@@ -96,6 +97,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
    - Replace 4 duplicate OS lock implementations with one `internal/oslock` (`Acquire(namespace, key, Blocking|NonBlocking)`).
    - Delete pass-through single-adapter wrappers (`gdd/journal.go`, redundant `SetCursor` abuse for non-collector flags).
    - Preserve `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;` and add `_txlock=immediate` on `state.db` and `collector.db` (never downgrade `synchronous=FULL` to `NORMAL`, so acknowledged launch intents, outbox effects, and stop receipts survive OS crash or power loss); defer the physical `collector.db → state.db` table absorption to Goal `0030` (resident single-owner `symmetryd serve`) so multi-process subcommands during `0027`–`0029` never trigger cross-process `SQLITE_BUSY` write storms.
+   - *Amendment (ADR-0006)*: there is no `collector.db` and no absorption or import step; the `collector_*` tables are part of the one `state.db` schema.
 
 3. **Unified `harness.Adapter` Registry (`internal/harness/<kind>`)**:
    - Implement the design-specified `harness.Adapter` interface with one package per existing CLI (`claude_code`, `codex`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity`) registered in a single table—collapsing 10 files / 14 switches as a pure behavior-preserving refactor.
@@ -118,6 +120,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 
 6. **Resident Single-Owner Daemon & 0600 Local IPC ([ADR-0002](../adr/0002-resident-daemon-local-ipc.md))**:
    - `symmetryd serve` becomes the sole resident owner of unified `state.db` (absorbing `collector.db` here with WAL + `synchronous=FULL` + `busy_timeout=5000` + `_txlock=immediate` + single-writer `MaxOpenConns=1` / multi-reader pool topology), active **Supervised Runs**, `internal/phx` sessions, collector ticks, and the in-memory scrub registry.
+   - *Amendment (ADR-0006)*: nothing is absorbed or imported from `collector.db`; `state.db` is created with the collector tables.
    - Expose an owner-only local IPC endpoint (`0600` Unix domain socket in a `0700` dir / Windows Named Pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_REJECT_REMOTE_CLIENTS` and explicit current-user SID SDDL denying `Everyone` and `Authenticated Users`, verified in `--group daemon-windows`) using a compact internal RPC contract.
    - Runtime subcommands (`workroom`, `collect`, `gdd`, `harness apply`, `mcp-proxy`) delegate to the resident daemon and fail closed with an actionable diagnostic if `serve` is offline; offline commands (`enroll`, `probe`, `recover`, `status`, `version`) work locally. Interactive hosts run `symmetryd serve` via OS user service supervision; isolated `instance_kind = 'automation'` containers never mount host IPC and run their own container-local `symmetryd serve` entrypoint.
    - Delete `scrub_custody.go`, `scrub_custody_lock_*`, cross-process lock namespaces (`relay-import-locks`, `worktree-evidence-locks`, `switch-exec-locks`, `command-exec-locks`, `merge-apply-locks`), PID probes, and `workroom.Relay`'s 5 optional store interfaces.

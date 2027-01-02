@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,7 +67,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runViaResident(sigCtx, args, stdout, stderr)
+		return runViaResident(sigCtx, args, os.Stdin, stdout, stderr)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -172,7 +174,12 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	statePath := flags.String("state", "", "state database path")
 	controlURL := flags.String("control", "", "control base URL")
-	automation := flags.Bool("automation", false, "enroll a dedicated automation instance")
+	var automation *bool // nil unless --automation is passed
+	flags.BoolFunc("automation", "enroll a dedicated automation instance", func(value string) error {
+		passed, err := strconv.ParseBool(value)
+		automation = &passed
+		return err
+	})
 	reEnroll := flags.Bool("re-enroll", false, "explicitly re-enroll a revoked instance identity")
 	instanceIDFlag := flags.String("instance-id", "", "revoked instance ID for --re-enroll (defaults to persisted enrollment)")
 	hostname := flags.String("hostname", "", "reported hostname")
@@ -207,42 +214,21 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer store.Close()
 
-	explicitAutomation := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "automation" {
-			explicitAutomation = true
-		}
-	})
-
-	instanceKind := "member"
-	if *automation {
-		instanceKind = "automation"
-	}
-
 	var targetInstanceID string
+	instanceKind := kindFor(automation, "")
+	requestedControl := *controlURL
 	if *reEnroll {
 		existing, err := store.Enrollment(ctx)
 		if err != nil {
 			return fmt.Errorf("read existing enrollment for --re-enroll: %w", err)
 		}
-		targetInstanceID = strings.TrimSpace(*instanceIDFlag)
-		if targetInstanceID == "" {
-			if existing == nil || existing.InstanceID == "" {
-				return errors.New("--re-enroll requires --instance-id or an existing local enrollment")
-			}
-			targetInstanceID = existing.InstanceID
-		}
-		if existing != nil {
-			if !explicitAutomation && existing.InstanceKind != "" {
-				instanceKind = existing.InstanceKind
-			}
-			if *controlURL == "" && existing.ControlURL != "" {
-				loaded.ControlURL = existing.ControlURL
-			}
+		targetInstanceID, instanceKind, requestedControl, err = reEnrollDefaults(existing, *instanceIDFlag, automation, requestedControl)
+		if err != nil {
+			return err
 		}
 	}
-	if *controlURL != "" {
-		loaded.ControlURL = *controlURL
+	if requestedControl != "" {
+		loaded.ControlURL = requestedControl
 	}
 
 	client, err := control.New(loaded.ControlURL)
@@ -298,6 +284,36 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	return flow.Run(ctx)
+}
+
+// reEnrollDefaults fills each value --re-enroll left empty from the persisted
+// enrollment, which may be absent when --instance-id names the identity. A nil
+// automation means the operator did not pass --automation.
+func reEnrollDefaults(existing *state.Enrollment, instanceID string, automation *bool, controlURL string) (string, string, string, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	var persistedKind string
+	if existing != nil {
+		instanceID = cmp.Or(instanceID, existing.InstanceID)
+		persistedKind = existing.InstanceKind
+		controlURL = cmp.Or(controlURL, existing.ControlURL)
+	}
+	if instanceID == "" {
+		return "", "", "", errors.New("--re-enroll requires --instance-id or an existing local enrollment")
+	}
+	return instanceID, kindFor(automation, persistedKind), controlURL, nil
+}
+
+// kindFor lets a passed --automation decide the instance kind; without it the
+// persisted kind stands, and a new identity is a member.
+func kindFor(automation *bool, persisted string) string {
+	switch {
+	case automation == nil:
+		return cmp.Or(persisted, "member")
+	case *automation:
+		return "automation"
+	default:
+		return "member"
+	}
 }
 
 func runRecover(ctx context.Context, args []string, stdout io.Writer) error {

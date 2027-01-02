@@ -5,12 +5,13 @@ description: Implement or review Symmetry portal changes affecting API decoding,
 
 # Frontend contract
 
-Read [frontend](../../../docs/design/frontend.md), applicable
-[protocol](../../../docs/design/protocol.md) sections and frontend/AGENTS.md.
+Read [frontend](../../../docs/design/frontend-solid2-ui-dx.md), the applicable wire models
+in `contracts/spec/*.tsp` and frontend/AGENTS.md.
 
 Identify whether each value is URL state, server cache or local draft/interaction
 state. Keep its designated owner; do not add a second cache or transition policy.
-Decode external JSON and keep the generated DTO and Effect boundary compatible.
+Decode external JSON with the generated validators. Change a wire shape in
+`contracts/spec`, regenerate, and update all tiers together.
 
 For a changed asynchronous flow, verify the relevant adversarial sequence:
 navigation before response; refresh during editing; duplicate submission;

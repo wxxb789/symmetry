@@ -13,7 +13,7 @@ defmodule SymmetryControl.ExecutionWorld do
   Run: `%{run_id, claim_id, token, credential, request_id, receipt}`; `receipt` is
   the admission receipt. Verbs without `!` return the production result.
 
-  Time is `SymmetryControl.Clock` for the calling process: `freeze!/0`,
+  Time is `SymmetryControl.Clock`, as seen by the test and the processes it calls: `freeze!/0`,
   `advance!/1`, and `travel!/2` to a lease boundary of a run.
   """
 

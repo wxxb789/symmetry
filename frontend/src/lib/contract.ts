@@ -266,15 +266,10 @@ export type SessionUser = v.InferOutput<typeof AuthSession>["user"];
 
 // ---------------------------------------------------------------- portal views
 
-/** Same-origin `/portal/...` link check (P3-17). */
-function isSafePortalHref(input: string): boolean {
-  if (typeof window === "undefined") return input.startsWith("/portal/") && !input.includes("..") && !input.includes("\\");
-  return portalPath(input) !== null;
-}
-
 export const InboxResponse = v.pipe(
   protocolValidators["portal-inbox-view"],
-  v.check((inbox) => inbox.items.every((item) => isSafePortalHref(item.href)), "href must be a same-origin /portal/ path"),
+  // P3-17: every link stays a same-origin `/portal/...` path.
+  v.check((inbox) => inbox.items.every((item) => portalPath(item.href) !== null), "href must be a same-origin /portal/ path"),
 );
 export type InboxResponse = v.InferOutput<typeof InboxResponse>;
 export type InboxItem = InboxResponse["items"][number];

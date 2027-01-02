@@ -5,7 +5,7 @@ description: Add or change a native Symmetry Codex, Claude Code, pi or OpenCode 
 
 # Native harness adapter
 
-Read [harness](../../../docs/design/harness.md), the relevant wire contract and
+Read [harness](../../../docs/design/daemon-harness-and-automation.md), the relevant wire contract and
 daemon/AGENTS.md. Preserve the fixed transport and shared process/journal owners.
 
 Inspect the installed executable version and official native protocol/help.

@@ -1,0 +1,19 @@
+{
+  "action_key": "gdd:stage:implement:5f3d9c2a",
+  "bundle_revision_id": "00000000-0000-7000-8000-000000000000",
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_rev": 1,
+  "id": "0193ad10-0000-7000-8000-000000000003",
+  "mode_generation": 1,
+  "outcome": "replayed",
+  "schema_version": "symmetry.v2.gdd_stage_intent",
+  "stage": "implement",
+  "state": "succeeded",
+  "subject_commit_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "task_id": "00000000-0000-7000-8000-000000000000",
+  "remote_receipt": {
+    "provider": "github",
+    "pr_number": 7,
+    "outcome": "created"
+  }
+}

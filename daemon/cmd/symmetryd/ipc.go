@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,14 +20,12 @@ func isRuntimeSubcommand(name string) bool {
 	return ok
 }
 
-// commandStdin is the client stdin forwarded to the resident mcp-proxy.
-var commandStdin io.Reader = os.Stdin
-
 // runViaResident forwards one runtime subcommand to the resident daemon and
 // streams its output. It fails closed with an actionable diagnostic when no
 // `symmetryd serve` owns the state database. Path arguments resolve inside the
-// resident process, so callers pass absolute paths.
-func runViaResident(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+// resident process, so callers pass absolute paths. Only mcp-proxy forwards
+// stdin.
+func runViaResident(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	statePath, err := clientStatePath(args)
 	if err != nil {
 		return err
@@ -63,9 +60,8 @@ func runViaResident(ctx context.Context, args []string, stdout, stderr io.Writer
 		return fmt.Errorf("symmetryd serve is shutting down for state %s; retry symmetryd %s after it restarts", statePath, args[0])
 	}
 
-	var stdin io.Reader
-	if args[0] == "mcp-proxy" {
-		stdin = commandStdin
+	if args[0] != "mcp-proxy" {
+		stdin = nil
 	}
 	err = resident.Exec(ctx, endpoint, rewriteStateFlag(args, statePath), resident.Streams{
 		Stdin:  stdin,

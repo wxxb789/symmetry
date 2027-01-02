@@ -278,8 +278,8 @@ func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDire
 	if err != nil {
 		return PlanAction{}, nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return PlanAction{}, nil, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, artifact.TargetPath)
+	if specialEntry(info) {
+		return PlanAction{}, nil, fmt.Errorf("%w: target %s is not a regular file or directory", ErrUnsafePath, artifact.TargetPath)
 	}
 	if isDirectory {
 		return engine.planOwnedDirectory(root, artifact, info, action, expected, retainApproved)
@@ -742,8 +742,8 @@ func readProvenanceReceipt(root *os.Root, directory string) (ProvenanceEntry, bo
 	if err != nil {
 		return ProvenanceEntry{}, false, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return ProvenanceEntry{}, false, fmt.Errorf("%w: provenance receipt is a symlink", ErrUnsafePath)
+	if specialEntry(info) {
+		return ProvenanceEntry{}, false, fmt.Errorf("%w: provenance receipt is not a regular file", ErrUnsafePath)
 	}
 	content, err := root.ReadFile(relative)
 	if err != nil {
@@ -766,8 +766,8 @@ func directoryContentDigest(root *os.Root, directory string) (string, error) {
 	}
 	var entries []entry
 	err := walkTree(root, directory, func(name string, info fs.FileInfo) error {
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: managed directory contains symlink %s", ErrUnsafePath, name)
+		if specialEntry(info) {
+			return fmt.Errorf("%w: managed directory contains special file or link %s", ErrUnsafePath, name)
 		}
 		if info.IsDir() || name == provenanceFileName {
 			return nil

@@ -34,13 +34,16 @@ defmodule SymmetryControlWeb.UserSocketTest do
     assert connect_socket(run.token) == :error
   end
 
-  test "a WebSocket grant lives 300 seconds by default and is refused once expired" do
+  test "a WebSocket grant lives 300 seconds by the control clock" do
     session = Fixtures.sign_in()
+    now = World.freeze!()
     {:ok, grant} = Accounts.create_ws_grant(session)
-    assert_in_delta DateTime.diff(grant.expires_at, DateTime.utc_now()), 300, 5
+    assert DateTime.diff(grant.expires_at, now) == 300
 
-    entra(ws_grant_seconds: -1)
-    assert connect_socket(ws_grant(session)) == :error
+    World.advance!(299)
+    assert {:ok, _socket} = connect_socket(grant.token)
+    World.advance!(1)
+    assert connect_socket(grant.token) == :error
   end
 
   test "an expired run lease or a session past the group revalidation window cannot connect" do

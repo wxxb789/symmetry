@@ -181,6 +181,27 @@ func TestFailedStopJournalSurfacesAndReleasesNothing(t *testing.T) {
 	}
 }
 
+// A supervisor that could not prove the tree stopped may still name a mechanism
+// and pid; that must never be journaled as a Stop Proof.
+func TestExitWithoutAStopProofKeepsTheLock(t *testing.T) {
+	t.Parallel()
+	f := newCheckout(t)
+	execution.StubSupervise(f.engine, func(context.Context, supervise.Plan) (supervise.Outcome, error) {
+		return supervise.Outcome{Pid: 4242, Proof: proc.StopProof{OSMechanism: proc.Mechanism(), Pid: 4242}}, nil
+	})
+	run := f.admit()
+
+	if _, err := run.Supervise(context.Background(), execution.Process{}); !errors.Is(err, state.ErrWorktreeReleaseNotProven) {
+		t.Fatalf("supervise error = %v", err)
+	}
+	if err := run.Release(context.Background()); !errors.Is(err, state.ErrWorktreeReleaseNotProven) {
+		t.Fatalf("release error = %v", err)
+	}
+	if got := f.calls(); !slices.Equal(got, []string{admitCall}) || f.release() != nil || f.lock() == nil {
+		t.Fatalf("calls = %v, release = %+v, lock = %+v", got, f.release(), f.lock())
+	}
+}
+
 // busyJournalStore fails the first Stop Proof writes.
 type busyJournalStore struct {
 	*state.Store

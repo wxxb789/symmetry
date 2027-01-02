@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
@@ -75,6 +77,29 @@ func (want streamVerdict) check(t *testing.T, got streamVerdict) {
 	if got.consumed != want.consumed || got.evidence != want.evidence || !slices.Equal(got.tools, want.tools) ||
 		got.session != want.session || got.failed != want.failed || got.output != want.output {
 		t.Fatalf("verdict = %+v, want %+v", got, want)
+	}
+}
+
+// A child that exits or is aborted before acknowledging must not hold the
+// Writer Lock for the rest of the seed timeout.
+func TestSeedWaitEndsWithTheChildOutputStream(t *testing.T) {
+	t.Parallel()
+	const thread, started = `{"type":"thread.started","thread_id":"t-1"}`, `{"type":"turn.started"}`
+	wait := func(lines ...string) error {
+		bridge := newStreamBridge(t, []string{"codex", "exec"}, nil)
+		drainStream(t, bridge, lines)
+		return bridge.WaitSeedConsumed(testContext(t), 10*time.Second)
+	}
+	if err := wait(thread); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("unacknowledged seed: error = %v, want the ended stream", err)
+	}
+	// Both signals are ready here; consumption must win every time.
+	bridge := newStreamBridge(t, []string{"codex", "exec"}, nil)
+	drainStream(t, bridge, []string{thread, started})
+	for range 100 {
+		if err := bridge.WaitSeedConsumed(testContext(t), 10*time.Second); err != nil {
+			t.Fatalf("acknowledged seed: %v", err)
+		}
 	}
 }
 

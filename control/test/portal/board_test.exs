@@ -46,6 +46,12 @@ defmodule SymmetryControlWeb.PortalBoardTest do
     assert json_response(filtered, 400)["error"] == "invalid_param"
   end
 
+  test "the title bound counts code points, not bytes", ctx do
+    title = String.duplicate("题", 240)
+    assert json_response(create(ctx, %{title: title}), 201)["title"] == title
+    assert json_response(create(ctx, %{title: title <> "题"}), 400)["error"] == "malformed_wire_json"
+  end
+
   test "a non-string project_id is rejected rather than replaced by a default", ctx do
     assert json_response(create(ctx, %{project_id: %{nested: true}}), 400)["error"] == "malformed_wire_json"
     assert count("tasks", project_id: ctx.project_id) == 0

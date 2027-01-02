@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/controltest"
 )
 
@@ -51,16 +53,21 @@ func TestRefusedTurnStartNeverLaunchesTheChild(t *testing.T) {
 		// starts is the number of StartTurn deliveries: an unreadable 2xx is
 		// ambiguous and replayed once under the instance credential.
 		starts int
+		// cli and refusal describe a trusted CLI that is refused before
+		// StartTurn; it would run the same script.
+		cli     string
+		refusal error
 	}{
 		{"unreadable receipt", func(f *writerFixture) {
 			f.Handle("POST", "/api/v2/runs/"+f.spec.runID+"/turns", "",
 				controltest.Script(controltest.JSON(200, map[string]any{})))
-		}, 2},
+		}, 2, "", nil},
 		{"redaction raced the admission", func(f *writerFixture) {
 			f.Handle("POST", "/api/v2/runs/"+f.spec.runID+"/turns", "",
 				controltest.Script(controltest.Error(409, gen.ErrorStaleRedactionVersion)))
-		}, 1},
-		{"canonical seed would be altered by the scrubber", func(f *writerFixture) { f.spec.seed = secretSeed }, 1},
+		}, 1, "", nil},
+		{"canonical seed would be altered by the scrubber", func(f *writerFixture) { f.spec.seed = secretSeed }, 1, "", nil},
+		{"CLI that cannot take the seed", func(*writerFixture) {}, 0, "omp", harness.ErrSeedUnverified},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -68,8 +75,16 @@ func TestRefusedTurnStartNeverLaunchesTheChild(t *testing.T) {
 			f := newRunFixture(t, "writer")
 			test.setup(f)
 			marker := filepath.Join(t.TempDir(), "launched")
-			if _, err := f.runTurn(t, agent{"write " + marker + " yes"}.argv(t), nil); err == nil {
-				t.Fatal("refused start reported success")
+			script := agent{"write " + marker + " yes"}
+			var argv []string
+			if test.cli == "" {
+				argv = script.argv(t)
+			} else {
+				argv = []string{test.cli, "--model", script.encode()}
+			}
+			_, err := f.runTurn(t, argv, nil)
+			if err == nil || (test.refusal != nil && !errors.Is(err, test.refusal)) {
+				t.Fatalf("err = %v", err)
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatalf("child was launched: %v", err)
@@ -78,7 +93,8 @@ func TestRefusedTurnStartNeverLaunchesTheChild(t *testing.T) {
 			if len(starts) != test.starts {
 				t.Fatalf("StartTurn deliveries = %d, want %d", len(starts), test.starts)
 			}
-			for _, replay := range starts[1:] {
+			for i := 1; i < len(starts); i++ {
+				replay := starts[i]
 				if string(replay.Body) != string(starts[0].Body) || replay.Header.Get("Authorization") != "Bearer "+f.rt.token {
 					t.Fatal("replay is not the identical request under the instance credential")
 				}
@@ -109,7 +125,9 @@ func TestChildReceivesOnlyTheSeedStartTurnReturned(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, "writer")
 	f.spec.redaction, f.spec.seedRoomSeq = 4, 17
-	script := codexTurn(`{"type":"item.completed","item":{"type":"agent_message","text":$SEED}}`)
+	// Stock Codex reads stdin to EOF before it dispatches, so a seed-bound launch
+	// must not hold a pipe open.
+	script := append(agent{"eof"}, codexTurn(`{"type":"item.completed","item":{"type":"agent_message","text":$SEED}}`)...)
 	if _, err := f.runTurn(t, script.codex(), nil); err != nil {
 		t.Fatal(err)
 	}

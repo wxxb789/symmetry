@@ -257,7 +257,7 @@ Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说�
 
 - **控制平面** —— 原生 **Linux**。Windows 或 macOS 请通过 Docker 运行；Kubernetes 使用相同的 Linux 容器镜像。
 - **执行守护进程** —— 原生支持 **Linux** 与 **Windows**，并在 CI 中验证。发布归档也包含 **darwin/arm64**，但原生 macOS 守护进程验收尚未完成；在完成前请将 macOS 视为不受支持。不支持 FreeBSD。
-- **要求** —— Linux 执行需要 `PIDFD_SIGNAL_PROCESS_GROUP`（Linux 6.9 或更高版本，且主机安全策略允许）。守护进程在启动前检查该能力，并在缺少时以失败关闭，且不回退到数字 PID。
+- **要求** —— 在 Linux 上，每个受监督的进程树是一个进程组，按数字进程组 ID 发送信号并探测。PID 1 必须回收孤儿进程：容器中请使用 `docker run --init` 或 tini（已发布的 daemon 镜像即如此）。否则被终止的孙进程会保持僵尸状态，守护进程会报告进程树仍在运行。
 - **时间** —— 执行机器必须与 NTP 同步。超出租约安全边距的时钟偏差会作为诊断警告报告。
 
 参见[守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md)了解自有的进程组/Windows Job 边界。

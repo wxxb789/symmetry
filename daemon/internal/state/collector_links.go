@@ -147,42 +147,6 @@ WHERE harness_kind = ? AND native_session_id IN (`
 	return launches, classify(rows.Err())
 }
 
-// ManagedLaunches lists all durable Symmetry-managed launch associations.
-func (s *Store) ManagedLaunches(ctx context.Context) ([]ManagedLaunch, error) {
-	tx, err := s.beginScopedRead(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.QueryContext(ctx, `
-SELECT run_id, harness_kind, native_session_id, repository_slug, worktree_path, toplevel_fs_id, git_dir_fs_id, common_dir_fs_id, launched_at
-FROM managed_launches
-ORDER BY launched_at DESC, run_id ASC`)
-	if err != nil {
-		return nil, classify(err)
-	}
-	defer rows.Close()
-
-	var launches []ManagedLaunch
-	for rows.Next() {
-		var entry ManagedLaunch
-		var launchedAt string
-		if err := rows.Scan(
-			&entry.RunID, &entry.HarnessKind, &entry.NativeSessionID, &entry.RepositorySlug,
-			&entry.WorktreePath, &entry.ToplevelFSID, &entry.GitDirFSID, &entry.CommonDirFSID,
-			&launchedAt,
-		); err != nil {
-			return nil, classify(err)
-		}
-		if entry.LaunchedAt, err = parseTime(launchedAt); err != nil {
-			return nil, err
-		}
-		launches = append(launches, entry)
-	}
-	return launches, classify(rows.Err())
-}
-
 // RecordSwitchReceipt persists a trusted ccc switch receipt.
 func (s *Store) RecordSwitchReceipt(ctx context.Context, receipt SwitchReceiptRecord) error {
 	s.writeMu.Lock()

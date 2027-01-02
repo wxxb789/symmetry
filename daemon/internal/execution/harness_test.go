@@ -80,12 +80,7 @@ func newFixture(t *testing.T) *fixture {
 	dir := t.TempDir()
 	digest := sha256.Sum256([]byte(dir))
 	f.worktree = worktreeid.Identity{WorktreeID: hex.EncodeToString(digest[:]), Toplevel: dir}
-	if err := f.store.RegisterWorktree(context.Background(), state.Worktree{
-		WorktreeID: f.worktree.WorktreeID, Toplevel: f.worktree.Toplevel, GitDir: f.worktree.Toplevel,
-		GitDirFSID: "git-dir", ToplevelFSID: "toplevel",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	statetest.RegisterSyntheticWorktree(t, f.store, f.worktree.WorktreeID, f.worktree.Toplevel)
 	f.routes()
 	f.wire()
 	return f
@@ -231,16 +226,10 @@ func (f *fixture) admit() *execution.Run {
 // stop leaves run as Supervise does once its writer exited.
 func (f *fixture) stop(run *execution.Run) {
 	f.t.Helper()
-	ctx := context.Background()
-	if err := f.store.SetWriterLaunch(ctx, f.worktree.WorktreeID, run.RunID, run.ClaimID, true); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := f.store.RecordWriterStop(ctx, state.WorktreeRelease{
+	statetest.StopWriter(f.t, f.store, state.WorktreeRelease{
 		WorktreeID: f.worktree.WorktreeID, OwnerRunID: run.RunID, ClaimID: run.ClaimID,
 		OSMechanism: "windows_job_object", Pid: 4242,
-	}); err != nil {
-		f.t.Fatal(err)
-	}
+	})
 	execution.MarkStarted(run)
 }
 

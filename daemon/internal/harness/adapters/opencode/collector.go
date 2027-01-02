@@ -38,8 +38,11 @@ func (Provider) Discover(ctx context.Context, roots []string) ([]collector.Sourc
 			native.FieldString(object, "sessionId") != "" {
 			return native.Discovered{}
 		}
+		// A dotted type names an event log record, such as Copilot's
+		// session.start header, which also carries id and data.
+		dataRow := object["id"] != nil && object["data"] != nil && !strings.Contains(native.FieldString(object, "type"), ".")
 		opencodeShape := object["time_created"] != nil || object["sessionID"] != nil ||
-			object["session_id"] != nil || (object["id"] != nil && object["data"] != nil)
+			object["session_id"] != nil || dataRow
 		genericShape := object["role"] != nil && object["content"] != nil && native.PathLooksLikeOpencode(path)
 		if !opencodeShape && !genericShape {
 			return native.Discovered{}

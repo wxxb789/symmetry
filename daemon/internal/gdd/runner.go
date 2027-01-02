@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 // Runner executes one bounded external command. Tests substitute deterministic
@@ -40,15 +42,20 @@ func (ExecRunner) RunWithStdin(ctx context.Context, dir string, stdin io.Reader,
 	return (ExecRunner{}).RunWithEnv(ctx, dir, nil, stdin, name, args...)
 }
 
-// RunWithEnv implements EnvRunner. When env is non-nil it replaces os.Environ().
+// RunWithEnv implements EnvRunner. A nil env means the daemon's environment
+// without publication credentials: repository hooks and fsmonitor commands run
+// as children of these git calls.
 func (ExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	if env == nil {
+		sanitized, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{})
+		if err != nil {
+			return nil, err
+		}
+		env = sanitized
+	}
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir = dir
-	if env != nil {
-		command.Env = append(append([]string{}, env...), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
-	} else {
-		command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
-	}
+	command.Env = append(append([]string{}, env...), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	command.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

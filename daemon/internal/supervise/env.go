@@ -22,7 +22,7 @@ type EnvPolicy struct {
 	// for trusted non-coding commands (e.g. GDD git/gh publication runners)
 	// that intentionally pass pinned publication credentials via base env.
 	// Set it from the caller's intent, never from whether an env was supplied.
-	// The daemon's own custody tokens are stripped even then.
+	// The daemon's own custody variables are stripped even then.
 	PreserveAmbientVCS bool
 	Extra              []string
 }
@@ -40,13 +40,21 @@ var daemonCustodyKeys = map[string]struct{}{
 	"SYMMETRY_GDD_GITHUB_TOKEN": {}, "SYMMETRY_GDD_AZURE_TOKEN": {},
 }
 
+// isolatedCustodyPrefix names the variables locating the isolated publication
+// credential (token file, git config, helper). Only the daemon reads them.
+const isolatedCustodyPrefix = "SYMMETRY_GDD_ISOLATED_"
+
+func isDaemonCustodyKey(upper string) bool {
+	_, custody := daemonCustodyKeys[upper]
+	return custody || strings.HasPrefix(upper, isolatedCustodyPrefix)
+}
+
 // IsVCSCredentialKey reports whether the environment variable carries ambient
 // VCS publication authority.
 func IsVCSCredentialKey(key string) bool {
 	upper := strings.ToUpper(key)
 	_, ambient := strippedAmbientKeys[upper]
-	_, custody := daemonCustodyKeys[upper]
-	return ambient || custody
+	return ambient || isDaemonCustodyKey(upper)
 }
 
 var readonlyDroppedKeys = map[string]struct{}{
@@ -98,7 +106,7 @@ func sanitizeAmbient(base []string, policy EnvPolicy) []string {
 			continue
 		}
 		upperKey := strings.ToUpper(key)
-		if _, custody := daemonCustodyKeys[upperKey]; custody {
+		if isDaemonCustodyKey(upperKey) {
 			continue
 		}
 		if !policy.PreserveAmbientVCS && IsVCSCredentialKey(upperKey) {
