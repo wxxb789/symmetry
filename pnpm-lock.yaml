@@ -297,8 +297,8 @@ importers:
         specifier: 3.0.1
         version: 3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.1(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.8.4))
       '@storybook/addon-a11y':
-        specifier: 11.0.7
-        version: 11.0.7(storybook@11.0.7(prettier@3.8.5)(react@19.3.1))
+        specifier: 11.1.2
+        version: 11.1.2(storybook@11.0.7(prettier@3.8.5)(react@19.3.1))
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.1(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.8.4))
@@ -1501,10 +1501,10 @@ packages:
     peerDependencies:
       solid-js: ^2.0.6
 
-  '@storybook/addon-a11y@11.0.7':
-    resolution: {integrity: sha512-jIkuC/nZZA5CvjLA690KO9ynRaUO8nfb5ci8Ph/nPchPTw4grRTrO4tFieB16P/lbwL1WFLwPwxsdZgeFkJx7w==}
+  '@storybook/addon-a11y@11.1.2':
+    resolution: {integrity: sha512-I2LTJq99tHMFAhE3Fd3vw8vjUXvGh5ty6fWm4DXmSPdyBHWhZf9Z+WmLDsRRTQAyOX1xs0Yw8ykr5xeBCwjsqw==}
     peerDependencies:
-      storybook: ^11.0.7
+      storybook: ^11.1.2
 
   '@storybook/builder-vite@11.0.6':
     resolution: {integrity: sha512-Lc+losrw8PT3tzMUAR+RPR4i4YH0GF8Otsz4pJr0IGimx+YqJsw8r68vUG7XqQZpUQHFebHRLOJF+uGll+tmJw==}
@@ -2739,6 +2739,7 @@ packages:
 
   openapi-typescript@7.13.0:
     resolution: {integrity: sha512-EFP392gcqXS7ntPvbhBzbF8TyBA+baIYEm791Hy5YkjDYKTnk/Tn5OQeKm5BIZvJihpp8Zzr4hzx0Irde1LNGQ==}
+    deprecated: openapi-typescript is in maintenance mode, and will not be getting any new updates or security fixes. please move to an alternative package.
     hasBin: true
     peerDependencies:
       typescript: ^5.x
@@ -4235,7 +4236,7 @@ snapshots:
       seroval-plugins: 1.8.0(seroval@1.8.3)
       solid-js: 2.0.6
 
-  '@storybook/addon-a11y@11.0.7(storybook@11.0.7(prettier@3.8.5)(react@19.3.1))':
+  '@storybook/addon-a11y@11.1.2(storybook@11.0.7(prettier@3.8.5)(react@19.3.1))':
     dependencies:
       axe-core: 4.14.1
       storybook: 11.0.7(prettier@3.8.5)(react@19.3.1)
