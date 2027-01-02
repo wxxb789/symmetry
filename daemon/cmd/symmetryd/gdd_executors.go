@@ -440,11 +440,6 @@ func freezePolicyInScratch(scratchDir string, policyBytes []byte, expectedSHA st
 	return frozenPath, nil
 }
 
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
 // readFrozenIsolatedToken reads the isolated token file ONCE into memory and computes
 // its SHA-256 fingerprint so fingerprint validation, REST principal verification, and
 // git push all consume the exact same frozen in-memory bytes (P1-04).

@@ -14,14 +14,15 @@ fixed stage pipeline.
 
 Slices, in order:
 
-1. **0050a — core owns its own work.**
+1. **0050a — the daemon core owns its own work.**
    - Move the serve-time outbox replay out of the GDD tick into the core sync loop.
    - Move the helpers that GDD files host and core code uses.
-   - Stop core paths reading GDD tables: `runs.ex`, `execution/run_end.ex`, `predicates.ex`, `execution/fence.ex`.
    - Stop every instance polling the GDD routes.
    - No behaviour change for interactive work.
 2. **0050b — delete Mode 2.** Delete:
-   - the stage pipeline and `gdd_stage_intents`;
+   - the stage pipeline and `gdd_stage_intents`, which also removes every Control core read of
+     GDD state (`runs.ex`, `execution/run_end.ex`, `predicates.ex` and its SQL views,
+     `workrooms/query.ex`, `portal/workspace.ex`, `webhooks.ex`);
    - the stage executors and `SYMMETRY_GDD_*_CMD`;
    - `Checkpoint`, `freeze-subject` and GDD publication custody;
    - the GDD projection fields in the contracts and the frontend.

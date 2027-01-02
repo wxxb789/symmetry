@@ -237,29 +237,29 @@ func runGddPostReviews(ctx context.Context, args []string, stdout io.Writer) err
 	return writeJSON(stdout, map[string]any{"processed": processed})
 }
 
-// pollAutomationTick runs inside `symmetryd serve` on each heartbeat tick:
-//   - For enrolled `automation` instances, discovers, admits, posts/reconciles, and
-//     settles ready Mode 3 PR review requests through `gdd.Poster`.
-//   - Claims and executes queued Mode 2 GDD stage execution_requests end-to-end
-//     (implement/simplify checkpoint -> review/gates disposable verify -> publish).
-//   - Discovers and reconciles Mode 2 `gdd_stage_intents` requiring readback.
+// pollAutomationTick runs the optional automation inside `symmetryd serve` on
+// each background tick. An instance that configures none of it calls no
+// automation route:
+//   - Enrolled `automation` instances discover, admit, post or reconcile, and
+//     settle ready Mode 3 PR review requests through `gdd.Poster`.
+//   - Instances with a Mode 2 stage command execute queued GDD stage requests and
+//     reconcile `gdd_stage_intents` that need readback.
 func pollAutomationTick(ctx context.Context, rt *daemonRuntime, deps automationDeps) {
 	if rt == nil || rt.enrollment == nil {
 		return
 	}
-	// Unresolved rows stay pending for the next tick.
-	if rt.store != nil && rt.client != nil {
-		report, err := rt.outbox().Drain(ctx, outbox.SkipOnFailure)
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("outbox drain left receipts unresolved",
-				"acknowledged", report.Acknowledged, "pending", report.Pending, "deferred", report.Deferred, "error", err)
-		}
-	}
 	if rt.enrollment.InstanceKind == "automation" {
 		_, _ = pollAndPostPrReviews(ctx, rt, deps, 10)
 	}
-	_, _ = pollAndExecuteGddStages(ctx, rt, deps, 10)
-	_, _ = pollAndReconcileGddIntents(ctx, rt, deps, 10)
+	if deps.gddConfigured() {
+		_, _ = pollAndExecuteGddStages(ctx, rt, deps, 10)
+		_, _ = pollAndReconcileGddIntents(ctx, rt, deps, 10)
+	}
+}
+
+// gddConfigured reports whether this host runs Mode 2 stages at all.
+func (d automationDeps) gddConfigured() bool {
+	return len(d.implementCmd) > 0 || len(d.simplifyCmd) > 0 || len(d.reviewCmd) > 0 || len(d.gateCmd) > 0
 }
 
 // pollAndPostPrReviews executes the full Mode 3 poster loop for a dedicated
