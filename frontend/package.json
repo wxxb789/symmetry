@@ -43,7 +43,7 @@
     "@types/phoenix": "1.6.8",
     "@vitest/browser-playwright": "5.1.2",
     "axe-core": "4.14.1",
-    "eslint": "10.15.0",
+    "eslint": "10.17.0",
     "eslint-plugin-solid": "0.20.1",
     "fast-check": "4.11.0",
     "globals": "17.14.0",
