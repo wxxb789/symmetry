@@ -146,6 +146,8 @@ Authenticated by `run_token` (managed runs) or short-lived `recall_mcp_token` (`
 
 ---
 
+> **Memory layers and delivery** ([ADR-0008](../adr/0008-project-context-and-memory.md)): memory notes are scoped to the team or to a project, in PostgreSQL. A project note overrides a team note with the same slug. A note a person writes is active at once; a note an agent proposes (`symmetry_remember` or Dreaming) waits for approval. Control renders a `MEMORY.md` index per project, which each new native agent session receives at start.
+
 ## 5. Team Dreaming: PG-Claimed Batch Consolidation & Attributed Proposals
 
 ### 5.1 Append-Only Archive, Exact Input Dependency Tracking & Quarantine-Safe Memory Schema (`P0-2`, `P1-3`)
