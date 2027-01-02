@@ -25,8 +25,38 @@ func (p *plane) serveHeartbeat(reconcile ...map[string]any) {
 	p.HandleJSON("POST", "/api/v2/instances/"+p.instance+"/heartbeat", "worktree-heartbeat", 200, ack)
 }
 
-func TestBlockedAutomationStageDoesNotStopHeartbeats(t *testing.T) {
+// A member that configures no automation calls no automation route, yet its
+// background pass still replays the outbox.
+func TestSyncLoopWithoutAutomationReplaysTheOutboxOnly(t *testing.T) {
 	t.Parallel()
+	p := newPlane(t)
+	p.serveHeartbeat()
+	runID := newUUID()
+	p.onTerminal(acceptTerminal)
+	rt := p.newRuntime("member")
+	if _, err := rt.outbox().Journal(testContext(t), terminalReceipt(t, runID)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runSyncLoop(ctx, rt, 5*time.Millisecond, io.Discard) }()
+	eventually(t, "the journaled terminal to replay", func() bool {
+		return len(p.Calls("/runs/"+runID+"/terminal/")) == 1 && len(p.Calls("/heartbeat")) >= 3
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/gdd/", "/pr-reviews/"} {
+		if calls := p.Calls(route); len(calls) != 0 {
+			t.Errorf("unconfigured member called %s %d times", route, len(calls))
+		}
+	}
+}
+
+func TestBlockedAutomationStageDoesNotStopHeartbeats(t *testing.T) {
+	t.Setenv("SYMMETRY_GDD_IMPLEMENT_CMD", "implement")
 	p := newPlane(t)
 	p.serveHeartbeat()
 	release := make(chan struct{})
@@ -60,13 +90,11 @@ func TestOneSyncTickReplaysReleasesOnce(t *testing.T) {
 	f := newStoppedWriter(t)
 	f.serveHeartbeat()
 	f.failRelease(500)
-	f.HandleJSON("GET", "/api/v2/gdd/stage-requests/pending", "", 200, map[string]any{"requests": []any{}})
-	f.HandleJSON("GET", "/api/v2/gdd/intents/pending", "", 200, map[string]any{"intents": []any{}})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- runSyncLoop(ctx, f.rt, time.Hour, io.Discard) }()
-	eventually(t, "the startup pass", func() bool { return len(f.Calls("/gdd/intents/pending")) == 1 })
+	eventually(t, "the startup pass", func() bool { return len(f.Calls("/worktree-claims/release")) == 1 })
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -79,8 +107,6 @@ func TestOneSyncTickReplaysReleasesOnce(t *testing.T) {
 func TestSyncTickDeliversPastAnUnresolvedReceipt(t *testing.T) {
 	t.Parallel()
 	p := newPlane(t)
-	p.HandleJSON("GET", "/api/v2/gdd/stage-requests/pending", "", 200, map[string]any{"requests": []any{}})
-	p.HandleJSON("GET", "/api/v2/gdd/intents/pending", "", 200, map[string]any{"intents": []any{}})
 	unavailable, runID := newUUID(), newUUID()
 	p.onTerminal(func(request contractfake.Request) controltest.Reply {
 		if strings.Contains(request.Path, unavailable) {
@@ -93,7 +119,7 @@ func TestSyncTickDeliversPastAnUnresolvedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pollAutomationTick(testContext(t), rt, defaultAutomationDeps(rt))
+	backgroundTick(testContext(t), rt)
 
 	if got := len(p.Calls("/runs/" + runID + "/terminal/")); got != 1 {
 		t.Fatalf("later receipt deliveries = %d, want 1", got)

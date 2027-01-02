@@ -371,8 +371,6 @@ func TestServeRuntimeReturnsOnlyAfterTheCollectorExits(t *testing.T) {
 	t.Parallel()
 	f := newCollectorFixture(t)
 	f.serveHeartbeat()
-	f.HandleJSON("GET", "/api/v2/gdd/stage-requests/pending", "", 200, map[string]any{"requests": []any{}})
-	f.HandleJSON("GET", "/api/v2/gdd/intents/pending", "", 200, map[string]any{"intents": []any{}})
 	f.transcript(t, f.root, "native-7", "first")
 	entered, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })

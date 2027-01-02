@@ -456,3 +456,8 @@ func errString(err error) string {
 	}
 	return err.Error()
 }
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

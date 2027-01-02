@@ -17,6 +17,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
@@ -285,8 +286,8 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 	stopPresence, ensureFleetPresence := newFleetPresenceSupervisor(ctx, runtime)
 	defer stopPresence()
 
-	signalAutomation, stopAutomation := startAutomationWorker(ctx, runtime)
-	defer stopAutomation()
+	signalBackground, stopBackground := startBackgroundWorker(ctx, runtime)
+	defer stopBackground()
 
 	runOnce := func() {
 		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
@@ -295,7 +296,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 		}
 		ensureFleetPresence(ack.TeamID)
 		_ = runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow())
-		signalAutomation()
+		signalBackground()
 		if stdout != nil {
 			_ = writeJSON(stdout, ack)
 		}
@@ -314,10 +315,10 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 	}
 }
 
-// startAutomationWorker runs automation ticks off the heartbeat goroutine. The
-// heartbeat loop only signals; a buffered capacity of one coalesces ticks while
-// an automation pass is still executing.
-func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(), func()) {
+// startBackgroundWorker runs the per-tick background pass off the heartbeat
+// goroutine. The heartbeat loop only signals; a buffered capacity of one
+// coalesces ticks while a pass is still executing.
+func startBackgroundWorker(ctx context.Context, runtime *daemonRuntime) (func(), func()) {
 	workerCtx, cancel := context.WithCancel(ctx)
 	tick := make(chan struct{}, 1)
 	var wg sync.WaitGroup
@@ -329,7 +330,7 @@ func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(),
 			case <-workerCtx.Done():
 				return
 			case <-tick:
-				pollAutomationTick(workerCtx, runtime, defaultAutomationDeps(runtime))
+				backgroundTick(workerCtx, runtime)
 			}
 		}
 	}()
@@ -345,6 +346,27 @@ func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(),
 		wg.Wait()
 	}
 	return signal, stop
+}
+
+// backgroundTick is one background pass: replay the durable outbox, then run
+// the optional automation. Replay belongs to the core; it must keep running
+// whether or not any automation is configured.
+func backgroundTick(ctx context.Context, rt *daemonRuntime) {
+	drainOutbox(ctx, rt)
+	pollAutomationTick(ctx, rt, defaultAutomationDeps(rt))
+}
+
+// drainOutbox replays every journaled receipt once. Unresolved rows stay
+// pending for the next tick.
+func drainOutbox(ctx context.Context, rt *daemonRuntime) {
+	if rt == nil || rt.store == nil || rt.client == nil {
+		return
+	}
+	report, err := rt.outbox().Drain(ctx, outbox.SkipOnFailure)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("outbox drain left receipts unresolved",
+			"acknowledged", report.Acknowledged, "pending", report.Pending, "deferred", report.Deferred, "error", err)
+	}
 }
 
 // heartbeatOnce scrubs one heartbeat document, posts it, and pulls the bundle
