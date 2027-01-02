@@ -62,9 +62,6 @@ refer to that audit.
       Control and show the designed Task-header disclosure; as partial hardening, drop
       `SSH_AUTH_SOCK`/`SSH_AGENT_PID` and point `GH_CONFIG_DIR`/`AZURE_CONFIG_DIR` at empty
       directories in `ReviewEnv`.
-- [ ] L193(c): a supervised exit with no OS stop proof (`Run.Supervise` returning
-      `ErrWorktreeReleaseNotProven` while keeping the lock) has no direct test; it needs a
-      stop-failure seam in `supervise` or `proc`.
 - [ ] With a forged or corrupted enrollment scope, `recover` drains the outbox before
       `openRuntimeAt` refuses the scope, because the outbox is not enrollment-scoped. Decide
       whether that order is intended, then add a `recover`-level scope test.
