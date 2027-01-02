@@ -59,8 +59,14 @@ if config_env() == :prod do
 
   config :symmetry_control, SymmetryControl.Repo, database_options
 
+  secret_key_base = System.fetch_env!("SECRET_KEY_BASE")
+
+  if String.contains?(secret_key_base, "change-me") do
+    raise "SECRET_KEY_BASE still holds the documented placeholder; generate one with `mix phx.gen.secret`"
+  end
+
   config :symmetry_control, SymmetryControlWeb.Endpoint,
-    secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
+    secret_key_base: secret_key_base,
     url: [host: System.get_env("PHX_HOST", "localhost")]
 
   config :symmetry_control, :contracts, directory: System.get_env("SYMMETRY_CONTRACTS_DIR", "/app/contracts")
@@ -186,6 +192,10 @@ end
 
 if Enum.any?(retired_keys, &(byte_size(&1) != 32)) do
   raise "every SYMMETRY_CLOAK_RETIRED_KEYS entry must decode to exactly 32 bytes"
+end
+
+if config_env() == :prod and Enum.any?([primary_key | retired_keys], &(&1 == <<0::256>>)) do
+  raise "SYMMETRY_CLOAK_PRIMARY_KEY and SYMMETRY_CLOAK_RETIRED_KEYS must not use the documented all-zero example key in production"
 end
 
 dream_model_url = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_URL"))

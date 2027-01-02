@@ -301,6 +301,25 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   check(at(release, "jobs", "containers", "permissions", "packages") === "write", "release.yml containers need packages: write");
   check(at(release, "jobs", "publish", "permissions", "contents") === "write", "release.yml publish needs contents: write");
 
+  const needsOf = (job: string): string[] => strings(at(release, "jobs", job, "needs"));
+  const preflightRuns = stepRuns(at(release, "jobs", "preflight"));
+  check(
+    preflightRuns.includes("control/mix.exs") && preflightRuns.includes("GITHUB_REF_NAME"),
+    "release.yml preflight must check the tag against the control/mix.exs version",
+  );
+  check(
+    preflightRuns.includes("actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}"),
+    "release.yml preflight must require a successful ci run on the tagged commit",
+  );
+  check(
+    at(release, "jobs", "preflight", "permissions", "actions") === "read",
+    "release.yml preflight needs actions: read to query ci runs",
+  );
+  for (const job of ["containers", "publish"]) {
+    check(needsOf(job).includes("preflight"), `release.yml ${job} must wait for the preflight gate`);
+  }
+  check(at(release, "jobs", "preflight", "if") === undefined, "release.yml preflight job must not be skippable");
+
   const releaseJobs = at(release, "jobs");
   const releaseSteps = (isRecord(releaseJobs) ? Object.entries(releaseJobs) : []).flatMap(([jobID, job]) =>
     jobSteps(job).map((step) => ({ jobID, step })),

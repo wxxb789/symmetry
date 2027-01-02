@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"golang.org/x/sys/windows"
@@ -20,6 +21,27 @@ func currentUser(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return user.User.Sid.String()
+}
+
+// fileAllAccess is the access mask SDDL writes as "FA".
+const fileAllAccess = 0x1f01ff
+
+// ownerOnlyFullControl reports whether dacl's single ACE allows the current
+// user full control, inherited by children.
+func ownerOnlyFullControl(t *testing.T, dacl *windows.ACL) bool {
+	t.Helper()
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(dacl, 0, &ace); err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inherit = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+	return ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && ace.Header.AceFlags&inherit == inherit &&
+		ace.Mask == fileAllAccess && sid.Equals(user.User.Sid)
 }
 
 // grant replaces dir's DACL with full control for the current user plus ace.
@@ -58,9 +80,10 @@ func TestEnsurePrivateStateDirCreatesProtectedOwnerOnlyDirectories(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sddl := descriptor.String()
-		if control&windows.SE_DACL_PROTECTED == 0 || dacl.AceCount != 1 || !strings.Contains(sddl, "(A;OICI;FA;;;"+currentUser(t)+")") {
-			t.Fatalf("%s DACL = %s, want one protected owner-only entry", dir, sddl)
+		// Compare the ACE's SID, not SDDL text: the runner's built-in Administrator
+		// prints as the alias "LA" rather than its numeric SID.
+		if control&windows.SE_DACL_PROTECTED == 0 || dacl.AceCount != 1 || !ownerOnlyFullControl(t, dacl) {
+			t.Fatalf("%s DACL = %s, want one protected owner-only entry", dir, descriptor.String())
 		}
 	}
 }

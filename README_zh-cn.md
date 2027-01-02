@@ -196,7 +196,7 @@ go run ./cmd/symmetryd status
 三个 Compose 入口共享同一个控制平面 release 与同一个真实 PostgreSQL 18 引擎：
 
 - **单容器（Solo）**（`compose.solo.yaml`）：一个 `symmetry-solo` 容器内置 PostgreSQL 18，只需一个持久卷，适合单机与小团队。
-- **内置 PostgreSQL 18**（`compose.production.yaml` + `compose.bundled.yaml`）：生产容器组合外加 `postgres:18.6-alpine` 服务及其数据卷。
+- **内置 PostgreSQL 18**（`compose.production.yaml` + `compose.bundled.yaml`）：生产容器组合外加 `postgres:18.7-alpine` 服务及其数据卷。
 - **外部 PostgreSQL 18**（`compose.production.yaml`）：生产容器通过 `DATABASE_URL` 或拆分 `PG*` 变量连接部署方提供的 PostgreSQL 18。
 
 ```sh

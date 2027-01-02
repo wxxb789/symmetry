@@ -194,6 +194,8 @@ export const INVALID_FIXTURES: readonly string[] = [
   "invalid-clustering-no-cookie.yaml",
   "invalid-null-security-context.yaml",
   "invalid-hpa-no-cpu-request.yaml",
+  "invalid-replicas-without-clustering.yaml",
+  "invalid-hpa-without-clustering.yaml",
 ];
 
 /**

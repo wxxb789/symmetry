@@ -18,7 +18,7 @@ choices stay separate: where the database lives (§1.1) and which reverse proxy 
 | Mode | Compose entrypoint | Topology | Use when |
 | --- | --- | --- | --- |
 | **Solo** | `compose.solo.yaml` | One `symmetry-solo` container with bundled PostgreSQL 18 and one persistent volume | One engineer or a small team on one host; fastest onboarding |
-| **Bundled PostgreSQL 18** | `compose.production.yaml` + `compose.bundled.yaml` | Separate `postgres:18.6-alpine`, `control-migrate`, `control` containers and the Traefik v3 edge | The standard production containers without a managed database |
+| **Bundled PostgreSQL 18** | `compose.production.yaml` + `compose.bundled.yaml` | Separate `postgres:18.7-alpine`, `control-migrate`, `control` containers and the Traefik v3 edge | The standard production containers without a managed database |
 | **External PostgreSQL 18** | `compose.production.yaml` | `control-migrate`, `control` and the Traefik v3 edge against a deployment-provided PostgreSQL 18 | A managed/HA database or an existing PostgreSQL 18 service |
 
 Solo and bundled modes are single-host convenience topologies, not high availability; §13
@@ -177,7 +177,7 @@ cleanly within that default, and `-t 60` adds margin for ad-hoc stops.
 ## 5. Bundled PostgreSQL 18 (production containers, no managed database)
 
 `compose.bundled.yaml` is an overlay on `compose.production.yaml` for operators who want the
-standard containers but no managed database. It adds a `postgres:18.6-alpine` service on the
+standard containers but no managed database. It adds a `postgres:18.7-alpine` service on the
 `symmetry_bundled_pg` volume and switches both control services to the split
 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` connection contract with
 `PGSSLMODE=disable` inside the private network. `DATABASE_URL` stays empty in this mode, so

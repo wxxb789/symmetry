@@ -16,6 +16,7 @@ const PRODUCTION_ENV: NodeJS.ProcessEnv = Object.freeze({
   DATABASE_URL: "postgresql://symmetry:ci-only-db-credential@db.example.test:5432/symmetry_control",
   PGSSLMODE: "disable",
 });
+const ZERO_CLOAK_KEY = Buffer.alloc(32).toString("base64");
 const RUN_EMPTY = ["run", "--no-start", "-e", ""];
 
 const controlRoot = (context: HarnessContext): string => path.join(context.root, "control");
@@ -83,13 +84,19 @@ const checks: Check[] = [
   }),
   {
     id: "control.runtime-guards",
-    title: "production runtime refuses dev bypass and blank Entra configuration",
+    title: "production runtime refuses dev bypass, blank Entra configuration and example secrets",
     group: "control",
     async run(context) {
       const cwd = controlRoot(context);
       const rejected: Array<[NodeJS.ProcessEnv, string]> = [
         [productionEnv({ SYMMETRY_DEV_AUTH_BYPASS: "0" }), "a production release must reject any SYMMETRY_DEV_AUTH_BYPASS presence"],
         [productionEnv({ ENTRA_TENANT_ID: "   " }), "a production release must reject blank ENTRA_TENANT_ID"],
+        [productionEnv({ SECRET_KEY_BASE: "change-me-generate-with-mix-phx-gen-secret" }), "a production release must reject the example SECRET_KEY_BASE"],
+        [productionEnv({ SYMMETRY_CLOAK_PRIMARY_KEY: ZERO_CLOAK_KEY }), "a production release must reject the all-zero example Cloak key"],
+        [
+          productionEnv({ SYMMETRY_CLOAK_RETIRED_KEYS: ZERO_CLOAK_KEY, SYMMETRY_CLOAK_RETIRED_KEY_IDS: "old" }),
+          "a production release must reject an all-zero retired Cloak key",
+        ],
       ];
       for (const [env, message] of rejected) {
         const result = await context.run("mix", RUN_EMPTY, { cwd, env, timeoutMs: 120000 });

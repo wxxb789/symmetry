@@ -24,8 +24,8 @@ DNSCluster peering is enabled through {{ include "symmetry.clusterQuery" . }}.
   distribution port {{ .Values.clustering.distPort }}, epmd 4369, cookie from Secret
   {{ .Values.secrets.existingSecret }} key {{ .Values.secrets.releaseCookie }}.
 {{- else }}
-Clustering is disabled (RELEASE_DISTRIBUTION=none). Keep replicaCount=1 unless you
-enable clustering, or Phoenix PubSub and Presence will not reach other replicas.
+Clustering is disabled (RELEASE_DISTRIBUTION=none). values.schema.json pins replicaCount=1
+and autoscaling off, because Phoenix PubSub and Presence cannot reach other replicas.
 {{- end }}
 
 The pre-install/pre-upgrade Job {{ include "symmetry.fullname" . }}-migrate runs

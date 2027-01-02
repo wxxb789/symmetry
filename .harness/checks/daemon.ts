@@ -11,11 +11,11 @@ const daemonRoot = (context: HarnessContext): string => path.join(context.root, 
 
 const maxFailureLines = 20;
 
-async function runGoTests(context: HarnessContext, target: string, timeoutMs: number): Promise<void> {
+async function runGoTests(context: HarnessContext, args: string[], timeoutMs: number): Promise<void> {
   const dir = mkdtempSync(path.join(tmpdir(), "symmetry-go-test-"));
   const outputFile = path.join(dir, "go-test.log");
   try {
-    assertOk(await context.run("go", ["test", "-race", "-count=1", target], {
+    assertOk(await context.run("go", ["test", "-count=1", ...args], {
       cwd: daemonRoot(context), env: GO_ENV, timeoutMs, outputFile,
     }));
   } catch (error) {
@@ -45,28 +45,36 @@ async function runGoTests(context: HarnessContext, target: string, timeoutMs: nu
 const checks: Check[] = [
   commandCheck({
     id: "daemon.vet",
-    title: "go vet ./...",
+    title: "go vet ./... (host, windows, darwin)",
     group: "daemon",
-    steps: [{ label: "go vet", command: "go", args: ["vet", "./..."], cwd: "daemon", env: GO_ENV, timeoutMs: 600000 }],
+    // Build-tagged Windows and macOS files are invisible to a Linux-only vet.
+    steps: [
+      { label: "go vet", command: "go", args: ["vet", "./..."], cwd: "daemon", env: GO_ENV, timeoutMs: 600000 },
+      ...[["windows", "amd64"], ["darwin", "arm64"]].map(([goos, goarch]) => ({
+        label: `go vet ${goos}/${goarch}`, command: "go", args: ["vet", "./..."], cwd: "daemon",
+        env: { ...GO_ENV, GOOS: goos, GOARCH: goarch }, timeoutMs: 600000,
+      })),
+    ],
   }),
   {
     id: "daemon.test",
     title: "go test -race ./...",
     group: "daemon",
     async run(context) {
-      await runGoTests(context, "./...", 900000);
+      await runGoTests(context, ["-race", "./..."], 900000);
       return { status: "PASS" };
     },
   },
   {
-    id: "daemon.process-tree",
-    title: "Windows Job Object process tree witness",
+    id: "daemon.windows-test",
+    title: "go test ./... on Windows (Job Object, named pipe, ACL witnesses)",
     group: "daemon-windows",
     async run(context) {
       if (context.platform !== "win32") {
-        return { status: "BOUNDARY", detail: "the Windows Job Object witness requires Windows" };
+        return { status: "BOUNDARY", detail: "the Windows daemon suite requires Windows" };
       }
-      await runGoTests(context, "./internal/proc", 600000);
+      // Race coverage comes from the Linux daemon group; this job proves Windows-specific behaviour.
+      await runGoTests(context, ["./..."], 1200000);
       return { status: "PASS" };
     },
   },
