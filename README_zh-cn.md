@@ -109,9 +109,9 @@ Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 
 ## 外部副作用与自动化
 
-- **GDD 自主流水线** —— Implement → Simplify → Cross-Agent Review → Gates → PR，绑定不可变 Git commit OID，支持 Pause / Take Over 与远端分支/PR head 实时校验。
+- **GDD（可选）** —— driver 把一个经团队批准的 skill 和一条指令授权给 Workroom 里的 agent，agent 在普通 turn 中工作，直到完成或 driver 收回控制。具体流程（包括 commit 和 PR）由 skill 决定。目前代码仍是固定的 Implement → Simplify → Review → Gates → PR 流水线，门户尚无启动入口；[ADR-0007](docs/adr/0007-teamwork-core-and-automation-plugins.md) 将替换它。
 - **原生 VCS** —— 外部副作用通过实例上的 `git`、`gh` 与 `az` 执行，配合全状态 `action_key` 对账与 PR source-ref 实时读回。
-- **PR review 自动化** —— webhook/CRM 触发在外部隔离的 automation profile 中执行，只消费导出的证据包与窄化发布凭据。
+- **PR review 自动化** —— webhook/CRM 触发在外部隔离的 automation profile 中执行，只消费导出的证据包与窄化发布凭据。它将移入一个可选插件（ADR-0007）。
 - **Webhook** —— GitHub HMAC 与 Azure DevOps Basic service hook 将 `webhook_deliveries` 与对应 Oban 作业写入同一 PostgreSQL 事务。
 
 ## 技术栈
@@ -272,7 +272,7 @@ Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说�
 - 零密钥 Entra ID 认证、四类凭据、使用时吊销检查与带隔离的预发送清洗。
 - Solid 2.0 门户界面：Workroom、Board、Sessions/Dreaming 与 Fleet Console。
 - Team Harness Bundle 同步、诚实能力矩阵、Windows Job Object / POSIX 进程组隔离、Workroom、转发与同一工作区智能体切换。
-- PostgreSQL 18 FTS 会话归档、recall MCP、Team Dreaming 提议、GDD 自主流水线与外部隔离 PR review 自动化。
+- PostgreSQL 18 FTS 会话归档、recall MCP、Team Dreaming 提议，以及可选的 GDD 与 PR review 自动化。
 - TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12 契约，含生成的 TypeScript/Go 绑定、零 `eval` 浏览器校验器、基于仅限属主本地 IPC 的常驻 `symmetryd serve`、一等 GitHub Copilot CLI 支持与三运行时可执行 fixture 语料库。
 - 发布打包：跨平台 `symmetryd` 归档、`SHA256SUMS`、GHCR 镜像、CI Docker 构建与 PostgreSQL 18 全栈 release smoke。
 
@@ -309,7 +309,7 @@ symmetry/
 | [设计决策](docs/design/README.md) | 固定核心架构与边界 |
 | [架构与认证](docs/design/architecture-and-auth.md) | 拓扑、PostgreSQL 18 schema、Entra PKCE/device 认证与凭据类别 |
 | [会话、记忆与 Dreaming](docs/design/sessions-memory-dreaming.md) | 归档 FTS、隔离、recall MCP 与 Dreaming 声明 |
-| [守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md) | 探测、Harness 同步、GDD subject 绑定与 PR review 隔离 |
+| [守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md) | 探测、Harness 同步、GDD 授权与 PR review 隔离 |
 | [质量门](docs/design/quality.md) | 必需检查、不变量与证据规则 |
 | [部署](docs/runbooks/deployment.md) | Entra 应用注册、生产 Compose、TLS 与重新部署 |
 | [Kubernetes（Helm）](docs/runbooks/kubernetes.md) | AKS、EKS、GKE、ACK 安装、外部 Secret、迁移 Job、探针、多副本与 Traefik/自带 Ingress |

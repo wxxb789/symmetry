@@ -53,7 +53,7 @@ To prevent infinite agent ping-pong, race double-spawns, and credit theft across
 
 1. **Human Epoch vs. Automation Epoch**:
    - **Only an authenticated human post** (`PostHumanMessage`) starts a new human epoch: `epoch_id += 1`, `epoch_kind = 'human'`, `agent_hops_remaining = max_agent_hops` (default `3`, configurable `0..8`).
-   - **Webhook / Cron / System triggers** start a separate `epoch_kind = 'automation'` with `agent_hops_remaining = 0` (unless an explicit GDD stage transition authorizes the next bounded stage)—automation posts **never** reset a human hop counter or masquerade as human input.
+   - **Webhook / Cron / System triggers** start a separate `epoch_kind = 'automation'` with `agent_hops_remaining = 0` (a GDD Start is a driver grant that sets the generation's hop budget; [ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md))—automation posts **never** reset a human hop counter or masquerade as human input.
 2. **Initial Targets vs. Hop Budget**:
    - On `PostHumanMessage` at `seq = S`, Control computes the sorted, deduplicated set of initial targets `T_0`: explicit unquoted `@mentions`; else if `thread_id IS NULL` and `[discuss]` human-only mode is off, `[default_agent_profile]` (`|T_0| = 1` even when `max_agent_hops == 0`!; inside Threads `thread_id IS NOT NULL`, unmentioned messages always yield `T_0 = ∅`).
    - **Single Durable Disposition (`wake` XOR `steer`—Never Both)**: Inside the **same PostgreSQL transaction** as the message, each target `p in T_0` receives **exactly one** durable disposition (consuming **zero** agent-to-agent hops):
@@ -76,7 +76,7 @@ Locking `workrooms.active_writer_run_id` or hashing a caller-supplied subdirecto
   - `WaitTurn`, reply publication, Held Draft, Run end, and lease expiry do not release occupancy. Control clears ownership only on an immutable same-Run stop fact: `WaitStopped` for a started tree, verified `NoLaunchStop` for an attempt that never started, or authorized `Forfeit` for a revoked or declared-lost instance. At stage 2 the four-field `StopProof` represents only `WaitStopped`; `NoLaunchStop` is a separate fenced, replayable transition ([owner decision e5080, 2026-12-25](../adr/0005-control-daemon-execution-lifecycle.md)). Neither `NoLaunchStop` nor `Forfeit` satisfies switch I4. The daemon keeps a stopped local lock until it records the exact Stop ACK.
   - No reacquire or verified-continuation path reuses the Run. Native session continuity carries context, not writer authority.
 - **Stable Read-Only Views (`:readonly`)**:
-  - **Acceptance / Gate Reviews** (GDD `cross_review` and PR reviews) **never** share a live writer's mutable working tree or Git index: they inspect either the frozen commit/patch from `P0-4` or an isolated detached read-only worktree snapshot.
+  - **Acceptance / Gate Reviews** (read-only reviewer turns, including those a GDD skill routes, and PR reviews) **never** share a live writer's mutable working tree or Git index: they inspect either the frozen commit/patch from `P0-4` or an isolated detached read-only worktree snapshot.
   - **Live Observational Room Advice** (e.g., asking `@consultant` a quick question while `@codex` is idle or working) runs with `GIT_OPTIONAL_LOCKS=0` so background `git status` never contends on `.git/index.lock`; if the target CLI lacks verified sandboxed `readonly_mode`, Control either passes an immutable file/diff evidence packet or queues behind the active turn, labeling any concurrent read as `[Observational — live tree]`.
 
 ---

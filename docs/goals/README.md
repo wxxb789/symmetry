@@ -4,8 +4,8 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0050`. No numbered goal is pending in the current queue.
-  The [open queue](#open-goals) holds the provisional, unnumbered `0042` replacement model. The
+- **Next unsuffixed goal number:** `0051`. [0050](0050-decouple-gdd-and-plugins.md) is proposed in the [open queue](#open-goals).
+  The [open queue](#open-goals) holds the deferred, unnumbered `0042` replacement model. The
   [archived execution lifecycle queue](#execution-lifecycle-queue) records D0–D9 and the delivered
   goals. [0045](archive/0045-default-deny-drain-with-operator-recovery.md) was withdrawn, not achieved.
 - **Archived carryovers:** refactor-acceptance contracts such as
@@ -83,12 +83,14 @@ a prerequisite for starting, never permission to merge a partial or broken state
 
 ## Open Goals
 
-No numbered goal is open for delivery. Revalidate the provisional candidate before dispatch;
+[0050](0050-decouple-gdd-and-plugins.md) is proposed under the accepted
+[ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md). The `0042` replacement is deferred under ADR-0007 D6;
 any new slice has a maximum 24h full cycle. This queue does not start any delivery.
 
 | Proposal | Scope | Prerequisite | Status |
 | --- | --- | --- | --- |
-| `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | [0049c](archive/0049c-derived-pause-and-drain.md) and revalidation against the shipped protocol tables | `provisional` |
+| [0050](0050-decouple-gdd-and-plugins.md) | Decouple the teamwork core from GDD and automation: core owns its outbox replay, Mode 2 deleted, GDD reduced to an autonomy grant, PR review moved to `plugins/pr-review` | [ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md) accepted | `proposed` |
+| `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | [0049c](archive/0049c-derived-pause-and-drain.md) and revalidation against the shipped protocol tables | `deferred` (ADR-0007 D6: no goal exists only to add formal models) |
 
 The [archived 0008c result](archive/0008c-elixir-model-routing.md) still awaits the owner's verdict.
 Its archived status is not an acceptance or a request to restart delivery.

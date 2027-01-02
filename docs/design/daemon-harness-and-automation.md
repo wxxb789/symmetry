@@ -90,18 +90,28 @@ Transports follow [Principle 4](README.md#enduring-design-principles): each harn
 ### Mode 1: Interactive Co-Working (Cheap Display State)
 - Human and agent iterate in the Workroom. `daemon/internal/vcs` computes cheap live display state (`git rev-parse HEAD`, `git status --porcelain=v2 --branch -z`, `git diff --unified=3 HEAD` with **`GIT_OPTIONAL_LOCKS=0`**) for the Right Inspector without hashing repository trees on chat turns.
 
-### Mode 2: GDD Autonomous Pipeline (Immutable OID Subject Binding + Safe Takeover)
-1. **Adopting Dirty Interactive Worktrees**: Starting GDD from an interactive Task first creates an explicit checkpoint commit (or detached worktree branch `symmetry/gdd/<task-num>`) over the driver-selected tracked/untracked deliverables so GDD never assumes an initially clean worktree or silently drops uncommitted interactive work.
-2. **Immutable Subject Binding, Frozen Policy & Verified PR `head_sha` (`P0-4`, `P1-2`)**:
-   - **Honest Publication Boundary (Dedicated Profile vs. Shared Personal OS Accounts)**: Managed exclusive deterministic publication holds **only** when the publication credential lives outside ordinary GDD CLI turns' reachable credential stores (e.g., a separate runner/credential profile where the child OS user has no native `~/.config/gh`, Git credential helper, or `SSH_AUTH_SOCK` push access). When running GDD on a shared personal OS account where coding turns inherit the developer's native `gh`, Git credential helper, or SSH agent, withholding env tokens alone cannot prevent CLI pushes—Symmetry **does NOT claim exclusive deterministic publication**, surfaces `[Shared host VCS credentials reachable by CLI]` in the Task header, and **requires explicit human confirmation before publishing**.
-   - At the boundary entering `cross_review`, `verify_gates`, and `open_pr`, `symmetryd` freezes `(subject_commit_oid, contract_rev, check_policy_sha256, bundle_revision_id)` (rejecting uncommitted drift).
-   - `cross_review` and `verify_gates` materialize `subject_commit_oid` into a **clean disposable read-only checkout** (`$TEMP/symmetry-verify-<run_id>`, cleaned on exit), running independent cross-family review and the frozen check policy (`check_policy_sha256`) under the frozen `bundle_revision_id`. Every stage receipt binds the full tuple **`(task_id, mode_generation, contract_rev, check_policy_sha256, bundle_revision_id, subject_commit_oid)`**.
-   - **Deterministic `open_pr` + Live Source-Ref `objectId` / `headRefOid` Readback**: The deterministic Go publication step pushes `git push origin <subject_commit_oid>:refs/heads/<branch>`, creates/updates or locates the PR (reconciling `action_key` across all PR states `open`/`closed`/`merged`/`abandoned`), and **verifies the live remote source ref OID**: GitHub PR `headRefOid` + source branch ref; Azure DevOps PR `(sourceRefName, targetRefName)` paired with **resolving `sourceRefName`'s live `objectId` in `PR.forkSource.repository.id` when `forkSource` is present** (or rejecting fork PRs for managed GDD publication; using `PR.repository.id` only for same-repo PRs) via the Azure DevOps Git Refs API (`az devops invoke --org ... --api-version 7.1 --area git --resource refs ...`—**never** relying on `lastMergeSourceCommit.commitId`). Success is recorded **only if the live source ref exists and `live_source_ref_oid == subject_commit_oid`**; missing or mismatched refs invalidate (`failed: remote_head_mismatch`). If `HEAD`, `contract_rev`, `check_policy_sha256`, `bundle_revision_id`, or `mode_generation` changes—including after human takeover—prior receipts invalidate and affected stages must re-run (`max_repair_cycles = 2` before `waiting_for_human`).
-3. **Atomic `Pause / Take Over` & External-Effect Reconciliation (`P1-6`)**:
-   - Clicking **Take Over** atomically increments `tasks.mode_generation += 1`, flips `execution_mode = 'interactive'`, stops stale-generation Oban admissions, and requests End via `abort` commands. The target `pausing` projection is the inverse of the [derived stop barrier](collaboration-and-context.md#7-formal-state-table--required-property-suite), not a stored Run target.
-   - Control surfaces in-flight `gdd_stage_intents` with conservative readback (`succeeded | failed | unknown_needs_readback`, verifying live source-ref `objectId` / `headRefOid == subject_commit_oid` before marking any PR intent `succeeded`), and requires fresh `cross_review` + `verify_gates` + live-head-verified `open_pr` on the current `(subject_commit_oid, contract_rev, check_policy_sha256, bundle_revision_id)` upon **Resume GDD**.
+### Mode 2: GDD Autonomy Grant ([ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md))
+GDD is optional. The core keeps only the grant; an approved team skill owns the workflow.
+1. **Start GDD** is a driver-only compare-and-set grant. It records the approved skill (id and
+   content digest), the driver's instruction event and a hop budget, and advances
+   `tasks.mode_generation`.
+2. **Agent turns.** While the grant holds, the generation's agents take ordinary seeded Workroom
+   turns. Every seed carries the skill reference and the instruction. Requests carry
+   `mode_generation`, derived requests inherit it, and stale-generation replies create nothing.
+   Human posts, Take Driver, Switch Agent, Snapshot Relay and Bind are refused until the grant ends.
+3. **The skill does the rest.** Stages, reviews, checks, commits, pushes and pull requests are
+   steps the agent takes with its own tools, under the same credential rules as any interactive
+   turn. A step that needs a person goes through the existing tool-approval bridge. Symmetry does
+   not custody GDD publication or store per-stage proofs; a GDD pull request is a proposal that
+   human review and CI accept or reject.
+4. **Take Over** advances `mode_generation`, returns the Task to `interactive`, supersedes the
+   generation's pending requests and stops every Run of the generation. The target `pausing`
+   projection is the inverse of the [derived stop
+   barrier](collaboration-and-context.md#7-formal-state-table--required-property-suite).
 
 ### Mode 3: External Webhook & Cron Automation (Strict Trust-Domain Isolation, `P0-2`)
+> **Plugin.** Under [ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md) D5 this mode moves to `plugins/pr-review`, off by default, reaching the core only through the plugin seams. The isolation rules below still apply when it is enabled.
+
 Sender HMAC/Basic verification proves **GitHub or Azure DevOps delivered the webhook**, *not* that an external PR author, fork branch, `.mcp.json`, `.claude/settings.json`, or PR description is trusted. Symmetry v2 separates external triggers without human RBAC:
 
 1. **Externally Isolated Execution Profile Only (`P0-2` — No Shared OS User/IPC/Git Objects/Creds)**:
