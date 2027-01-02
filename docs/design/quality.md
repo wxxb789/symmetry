@@ -18,6 +18,11 @@ passed because CI is unavailable locally.
 | `docker/`, `docker/solo/supervisor/`, `deploy/helm/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example`, `.env.solo.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group hygiene` (Go formatting, typecheck); `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
 
+Formal verification is a tool for finding defects, not a roadmap of its own
+([ADR-0007](../adr/0007-teamwork-core-and-automation-plugins.md) D6). The formal group, the Run Fence trace replay in
+`--group control` and the release formal gate stay. Extend a model or add a trace when it
+reproduces or guards a real defect. Do not open a goal only to add formal models.
+
 The single gate entrypoint is `bun run .harness/check.ts`; `.harness/README.md` lists the
 groups, verdict rules, CI wiring and platform limits.
 

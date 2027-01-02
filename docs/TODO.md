@@ -22,6 +22,15 @@ where it is and is neither moved to `docs/archive/CLOSED-TODO.md` nor deleted wi
       No reference-host result exists, so this is not yet a confirmed
       regression; run `cf12378d` too if it fails there.
 
+## ADR-0007 follow-ups
+
+Not in [Goal 0050](goals/0050-decouple-gdd-and-plugins.md); tracked so the ADR's revisit list stays actionable.
+
+- [ ] Native per-CLI skill binding, so GDD turns load the granted skill through each CLI's own
+      skill mechanism instead of the seed.
+- [ ] Seeded Invocation for pi and OpenCode, so more adapters can take GDD and interactive turns.
+- [ ] A user-facing guide for writing a plugin against the public API, MCP and skills.
+
 ## Follow-ups from the 2027-01-01 leftover audit
 
 Items below were verified open on `main` at `215bac55` and left out of the follow-up PR

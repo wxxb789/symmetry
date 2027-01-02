@@ -162,13 +162,16 @@ unsupported controls fail closed. v2 retired exact binary SHA-256 promotion gate
 
 ## External effects and automation
 
-- **GDD autonomous pipeline** — Implement → Simplify → Cross-Agent Review → Gates → PR,
-  bound to an immutable Git commit OID, with Pause/Take Over and live remote
-  branch/PR-head verification.
+- **GDD (optional)** — the driver grants the Workroom's agents an approved team skill and an
+  instruction; they work in ordinary turns until done or until the driver takes over. The skill
+  owns the workflow, including commits and pull requests. Today the code is still a fixed
+  Implement → Simplify → Review → Gates → PR pipeline with no portal control;
+  [ADR-0007](docs/adr/0007-teamwork-core-and-automation-plugins.md) replaces it.
 - **Native VCS** — external effects run on the instance through `git`, `gh` and `az`,
   with all-state `action_key` reconciliation and live PR source-ref readback.
 - **PR review automation** — webhook/CRM triggers execute in an externally isolated
   automation profile over exported evidence packets with narrow posting credentials.
+  It is moving into an optional plugin (ADR-0007).
 - **Webhooks** — GitHub HMAC and Azure DevOps Basic service hooks persist
   `webhook_deliveries` in the same PostgreSQL transaction as their Oban jobs.
 
@@ -404,8 +407,8 @@ Implemented and continuously verified on `main`:
 - Solid 2.0 portal surfaces: Workroom, Board, Sessions/Dreaming and Fleet Console.
 - Team Harness Bundle sync, honest capability matrices, Windows Job Object / POSIX
   process-group containment, workrooms, relay and same-worktree agent switching.
-- Session archive with PostgreSQL 18 FTS, recall MCP, Team Dreaming proposals, GDD
-  autonomous pipeline and externally isolated PR review automation.
+- Session archive with PostgreSQL 18 FTS, recall MCP, Team Dreaming proposals, and
+  optional GDD and PR review automation.
 - TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12 contracts with generated TypeScript/Go
   bindings, zero-`eval` browser validators, resident `symmetryd serve` over owner-only local
   IPC, first-class GitHub Copilot CLI support, and an executable 3-runtime fixture corpus.
@@ -452,7 +455,7 @@ items moved to `docs/archive/CLOSED-TODO.md`.
 | [Design decisions](docs/design/README.md) | Fixed core architecture and boundaries |
 | [Architecture and auth](docs/design/architecture-and-auth.md) | Topology, PostgreSQL 18 schema, Entra PKCE/device auth, credential classes |
 | [Sessions, memory and dreaming](docs/design/sessions-memory-dreaming.md) | Archive FTS, quarantine, recall MCP and Dreaming claims |
-| [Daemon, harness and automation](docs/design/daemon-harness-and-automation.md) | Probes, harness sync, GDD subject binding, PR review isolation |
+| [Daemon, harness and automation](docs/design/daemon-harness-and-automation.md) | Probes, harness sync, the GDD grant, PR review isolation |
 | [Quality gates](docs/design/quality.md) | Required checks, invariants and evidence rules |
 | [Deployment](docs/runbooks/deployment.md) | Entra app registration, production Compose, TLS and redeployment |
 | [symmetryd onboarding](docs/runbooks/symmetryd-onboarding.md) | Install, verify, enroll, serve and recover the daemon |
