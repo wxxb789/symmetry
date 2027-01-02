@@ -5,7 +5,7 @@ Cycle Budget: delivered as the slices below, each at most 24h and one PR, all ti
 
 **Prerequisite:** [ADR-0008](../adr/0008-project-context-and-memory.md) accepted (2027-01-03).
 It runs in parallel with [0050](0050-decouple-gdd-and-plugins.md); the two touch different code.
-**Core Design:** ADR-0008 C1–C6.
+**Core Design:** ADR-0008 C1–C7.
 
 ## Purpose and scope
 
@@ -24,7 +24,8 @@ Slices, in order:
 3. **0051c — layered memory and the `MEMORY.md` render.**
    - Team and project layers on memory notes, with project-overrides-team by slug.
    - The rendered index (C3) and expiry.
-   - `symmetry_remember` for agent proposals (C4).
+   - `symmetry_remember`, which appends an active, attributed note (C4).
+   - The memory maintainer (C7) as Team Dreaming's scheduled Consolidate and Prune pass.
 4. **0051d — delivery frozen per native session.**
    - Record the context snapshot on a Run that starts a new native session, and reuse it on
      resume.
@@ -50,8 +51,9 @@ Out of scope:
    - quarantined, archived and expired notes never appear;
    - the render is deterministic, with a stable digest for the same state, and stays within 200
      lines and 16 KB;
-   - a person's note is active at once, while a `symmetry_remember` note stays `proposed` until
-     approved;
+   - a `symmetry_remember` note is active at once and records its Run and turn;
+   - the maintainer merges a duplicate and expires a stale note as new revisions that keep the
+     old ones, never changes a pinned note, and runs no model when nothing changed;
    - one committed change is visible to the next render from another connection.
 4. Delivery tests with a contract-validating fake Control and real processes prove:
    - a new native session receives the current `PROJECT.md` and `MEMORY.md` through its
@@ -65,7 +67,7 @@ Out of scope:
    - refresh on resume;
    - skip the cap;
    - drop the layer override;
-   - auto-activate an agent note.
+   - let the maintainer edit a pinned note.
 6. `contracts/protocol.md` lists the new operations, and the protocol version is bumped.
 7. On the exact final head of each slice:
    - `bun run .harness/check.ts` groups control, daemon, contracts, frontend and hygiene exit `0`;
