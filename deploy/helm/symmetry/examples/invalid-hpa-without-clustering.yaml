@@ -1,0 +1,10 @@
+# Rejected: autoscaling can add replicas, so it needs clustering.enabled as well.
+autoscaling:
+  enabled: true
+
+resources:
+  requests:
+    cpu: 250m
+
+secrets:
+  existingSecret: symmetry-control

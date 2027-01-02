@@ -8,7 +8,7 @@
 # optional database name below matter, together with the shared control settings.
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:18.7-alpine
     environment:
       POSTGRES_DB: ${SYMMETRY_BUNDLED_POSTGRES_DB:-symmetry_control}
       POSTGRES_USER: symmetry

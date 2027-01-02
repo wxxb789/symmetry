@@ -112,7 +112,7 @@ test("bundled mode runs a persisted PostgreSQL 18 reached through split PG setti
       control: { environment },
       "control-migrate": { environment, depends_on: { postgres: { condition: "service_healthy" } } },
       postgres: {
-        image: "postgres:18.6-alpine",
+        image: "postgres:18.7-alpine",
         healthcheck: { test: ["CMD-SHELL", "pg_isready"] },
         networks: { database: null },
         volumes: [{ target: "/var/lib/postgresql" }],

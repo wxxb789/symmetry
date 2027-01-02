@@ -853,7 +853,7 @@ export async function runByoProxySmoke(context: HarnessContext, controlImage: st
       context,
       [
         "run", "--rm", "--network", network, "--ip", proxyIP,
-        "--entrypoint", "wget", "postgres:18.6-alpine",
+        "--entrypoint", "wget", "postgres:18.7-alpine",
         "-S", "-q", "-O", "-",
         "--header", "content-type: application/json",
         "--header", "x-forwarded-proto: https",

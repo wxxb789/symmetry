@@ -371,6 +371,24 @@
   },
   "allOf": [
     {
+      "$comment": "Without Erlang clustering, Phoenix PubSub and Presence cannot reach a second replica.",
+      "if": {
+        "properties": {
+          "clustering": {
+            "properties": { "enabled": { "const": false } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["clustering"]
+      },
+      "then": {
+        "properties": {
+          "replicaCount": { "const": 1 },
+          "autoscaling": { "properties": { "enabled": { "const": false } } }
+        }
+      }
+    },
+    {
       "if": {
         "properties": {
           "clustering": {

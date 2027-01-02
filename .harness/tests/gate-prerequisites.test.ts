@@ -70,7 +70,7 @@ test("concurrent Docker probes of one context share a single docker info", async
   assert.equal(probes, 1);
 });
 
-test("the Windows process-tree witness reports a platform boundary elsewhere", async () => {
+test("the Windows daemon suite reports a platform boundary elsewhere", async () => {
   const context = fakeContext(missing, { platform: "linux", root: ROOT });
-  assert.equal((await byId("daemon.process-tree").run(context)).status, "BOUNDARY");
+  assert.equal((await byId("daemon.windows-test").run(context)).status, "BOUNDARY");
 });

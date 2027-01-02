@@ -10,7 +10,7 @@ import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
 import { fetchWithTimeout } from "./smoke-release.ts";
 
 const SOLO_VOLUME = "/var/lib/symmetry";
-const PG_IMAGE = "postgres:18.6-alpine";
+const PG_IMAGE = "postgres:18.7-alpine";
 const PG_SOCKET = "/var/lib/symmetry/run";
 const PG_PORT = "5432";
 const DATABASE = "symmetry_control";

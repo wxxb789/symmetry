@@ -27,8 +27,8 @@ diverge.
 | Group | Checks |
 | --- | --- |
 | `control` | mix deps, dev compile, no compile-connected `mix xref` cycles, PostgreSQL 18 reset, mix test (including the Run Fence TLC trace replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.settle_terminal/4`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
-| `daemon` | go vet, go test -race |
-| `daemon-windows` | Windows Job Object process-tree test |
+| `daemon` | go vet (host, windows/amd64, darwin/arm64), go test -race |
+| `daemon-windows` | Full daemon `go test ./...` on Windows (no `-race`) |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, router/channel conformance, one corpus parity check each for Go and Elixir against the Bun verdicts |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |

@@ -1,0 +1,6 @@
+# Rejected: more than one replica needs clustering.enabled, or Phoenix PubSub and
+# Presence will not reach the other replicas.
+replicaCount: 2
+
+secrets:
+  existingSecret: symmetry-control

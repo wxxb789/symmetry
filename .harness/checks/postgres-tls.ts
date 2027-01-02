@@ -6,7 +6,7 @@ import { tail } from "../lib/process.ts";
 import { mintCertificateAuthority, mintServerCertificate } from "../lib/tls-certs.ts";
 import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
 
-const PG_IMAGE = "postgres:18.6-alpine";
+const PG_IMAGE = "postgres:18.7-alpine";
 const PG_USER = "symmetry";
 const PG_DATABASE = "symmetry_control";
 const TRUSTED_HOST = "pg-tls.internal";

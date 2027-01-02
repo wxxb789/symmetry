@@ -6,3 +6,10 @@ resources:
 
 autoscaling:
   enabled: true
+
+clustering:
+  enabled: true
+
+secrets:
+  existingSecret: symmetry-control
+  releaseCookie: cookie

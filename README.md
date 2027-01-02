@@ -279,7 +279,7 @@ engine:
 - **Solo** (`compose.solo.yaml`): one `symmetry-solo` container with bundled PostgreSQL 18
   and one persistent volume for single-host, small-team deployments.
 - **Bundled PostgreSQL 18** (`compose.production.yaml` + `compose.bundled.yaml`): the
-  production containers plus a `postgres:18.6-alpine` service and its volume.
+  production containers plus a `postgres:18.7-alpine` service and its volume.
 - **External PostgreSQL 18** (`compose.production.yaml`): the production containers against
   a deployment-provided PostgreSQL 18 through `DATABASE_URL` or the split `PG*` settings.
 

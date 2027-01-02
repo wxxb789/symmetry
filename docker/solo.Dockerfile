@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG ELIXIR_IMAGE=elixir:1.20.4-otp-29-slim
-ARG GO_IMAGE=golang:1.27.4-bookworm
+ARG GO_IMAGE=golang:1.27.5-bookworm
 ARG RUNTIME_IMAGE=debian:trixie-slim
 ARG PG_MAJOR=18
 ARG PGDG_SUITE=trixie-pgdg
